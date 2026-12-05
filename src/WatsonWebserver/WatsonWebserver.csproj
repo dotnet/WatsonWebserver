@@ -3,9 +3,9 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>7.3.3</Version>
-		<Description>Simple, fast, async C# web server for handling REST requests with unified 7.x protocol architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>Fixed HTTP/2 PRIORITY and unknown-frame handling, reset isolation, atomic frame writes, cancellation credit refunds, large-response flow-control stalls, frame validation, incremental SETTINGS windows, HPACK validation, and GOAWAY draining. No public API changes. See CHANGELOG.md.</PackageReleaseNotes>
+		<Version>8.0.0</Version>
+		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
+		<PackageReleaseNotes>Breaking: default response headers are now only the CORS headers (no Accept, Accept-Language, Accept-Charset, Cache-Control, Connection, or Host). Fixed HTTP/2 chunked responses declaring the first chunk as content-length. 1xx/204/304/HEAD framing, response header CR/LF validation, and HTTP/3 QPACK and stream-error handling now follow RFC 9110/9113/9114/9204. New opt-in Settings.Protocols.StreamRequestBodies streams HTTP/2 and HTTP/3 request bodies with flow-control backpressure (gRPC-style duplex). See CHANGELOG.md.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>

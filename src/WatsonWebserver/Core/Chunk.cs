@@ -5,7 +5,8 @@
     using System.Text;
 
     /// <summary>
-    /// A chunk of data, used when reading from a request where the Transfer-Encoding header includes 'chunked'.
+    /// A chunk of request body data.  For HTTP/1.1 it is one chunk of a request whose Transfer-Encoding includes
+    /// 'chunked'.  For HTTP/2 and HTTP/3 it is the next block of body bytes.
     /// </summary>
     public class Chunk
     {
@@ -36,7 +37,8 @@
         public string Metadata { get; set; } = null;
 
         /// <summary>
-        /// Indicates whether or not this is the final chunk, i.e. the chunk length received was zero.
+        /// Indicates whether or not this is the final chunk.  For HTTP/1.1 the chunk length received was zero;
+        /// for HTTP/2 and HTTP/3 the body has ended, and the chunk may still carry data.
         /// </summary>
         public bool IsFinal { get; set; } = false;
 

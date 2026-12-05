@@ -800,7 +800,7 @@ namespace Test.Shared
                         Directory.CreateDirectory(capture);
                         File.WriteAllText(Path.Combine(capture, scenario + ".txt"), actual.ToString());
                     }
-                    else Check(File.ReadAllText(fixture) == actual.ToString(), "Successful frame sequence differs from 7.3.1: " + scenario);
+                    else Check(File.ReadAllText(fixture) == actual.ToString(), "Successful frame sequence differs from the golden fixture: " + scenario);
                     await PingAsync(stream, timeout.Token);
                 }
             }

@@ -179,7 +179,7 @@ Validation:
 
 ### `UseMachineHostname`
 
-When `true`, Watson uses the machine hostname instead of the literal `Hostname` value for relevant host metadata behavior.
+Retained for compatibility. Before 8.0.0 it chose the value of the default `Host` response header; that header is no longer sent, so this setting does not change responses.
 
 Default:
 
@@ -242,6 +242,26 @@ Important:
 
 - this is explicit opt-in
 - Watson validates unsupported combinations at startup
+
+### `StreamRequestBodies`
+
+Streams HTTP/2 and HTTP/3 request bodies to the handler instead of buffering them. Added in 8.0.0.
+
+Default:
+
+- `false` (the whole body is buffered before the handler runs)
+
+When `true`:
+
+- the handler runs as soon as the request headers arrive
+- `Request.Data` is a forward-only stream fed as DATA arrives; `ReadChunk()`, `ReadBodyAsync()`, `DataAsBytes`, and `DataAsString` read from it
+- `Request.ContentLength` is the declared `content-length`, or `0` when none was declared
+- request trailers are available after the body has been read to the end
+- HTTP/2 stream-level flow-control credit is returned only as the handler reads, and HTTP/3 relies on QUIC flow control, so unread data slows the client instead of growing server memory
+- a body that does not match its `content-length` resets the stream (`PROTOCOL_ERROR` / `H3_MESSAGE_ERROR`); a body over `IO.MaxRequestBodySize` resets it with `CANCEL` / `H3_REQUEST_CANCELLED`; either way the pending read fails
+- if the response completes before the body has been read, Watson sends `RST_STREAM(NO_ERROR)` (HTTP/2) or `STOP_SENDING(H3_NO_ERROR)` (HTTP/3)
+
+HTTP/1.1 is not affected.
 
 ### `MaxConcurrentStreams`
 
@@ -348,9 +368,11 @@ File:
 
 ### `MaxFieldSectionSize`
 
+Largest request header section accepted, advertised as `SETTINGS_MAX_FIELD_SECTION_SIZE`.
+
 Default:
 
-- `0`
+- `0`: no advertised limit. The setting is not sent (RFC 9114 section 7.2.4.1) and Watson bounds header sections by `IO.MaxIncomingHeadersSize` instead
 
 Validation:
 
@@ -665,16 +687,20 @@ Default keys:
 - `Access-Control-Allow-Methods: OPTIONS, HEAD, GET, PUT, POST, DELETE, PATCH`
 - `Access-Control-Allow-Headers: *`
 - `Access-Control-Expose-Headers:`
-- `Accept: */*`
-- `Accept-Language: en-US, en`
-- `Accept-Charset: ISO-8859-1, utf-8`
-- `Cache-Control: no-cache`
-- `Connection: close`
-- `Host: localhost:8000`
+
+Before 8.0.0 the defaults also included `Accept`, `Accept-Language`, `Accept-Charset`, `Cache-Control: no-cache`, `Connection: close`, and `Host`. The first three and `Host` are request fields with no meaning on a response, and `Cache-Control: no-cache` disabled caching of every response. To restore one, add it, for example `settings.Headers.DefaultHeaders["Cache-Control"] = "no-cache";`. `Connection` is always set by Watson's HTTP/1.1 keep-alive logic and is never sent on HTTP/2 or HTTP/3.
 
 Setter behavior:
 
 - assigning `null` restores the built-in defaults
+
+Validation:
+
+- startup throws `WebserverConfigurationException` if a name is not a valid HTTP token or a value contains CR, LF, or NUL
+
+Protocol notes:
+
+- HTTP/2 and HTTP/3 omit connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, `TE`) and trim leading and trailing whitespace from values
 
 ## DebugSettings
 

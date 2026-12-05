@@ -182,6 +182,10 @@ namespace WatsonWebserver.Http3
             byte[] payload = chunk ?? Array.Empty<byte>();
             bool sendTrailers = isFinal && HasTrailers();
 
+            // Responses to HEAD and 1xx/204/304 responses carry no content (RFC 9110 section 6.4.1), so no DATA
+            // frames are sent for them.  Streamed bodies are not retained in memory.
+            if (!HttpResponseFraming.AllowsContent(_Request.Method, StatusCode)) payload = Array.Empty<byte>();
+
             if (!_HeadersSent)
             {
                 await WriteHeadersAsync(false, token).ConfigureAwait(false);
@@ -189,7 +193,6 @@ namespace WatsonWebserver.Http3
 
             if (payload.Length > 0)
             {
-                await AppendDataAsync(payload, token).ConfigureAwait(false);
                 await WriteDataFrameAsync(payload, false, token).ConfigureAwait(false);
             }
 
@@ -226,9 +229,11 @@ namespace WatsonWebserver.Http3
                 await WriteHeadersAsync(false, token).ConfigureAwait(false);
             }
 
-            byte[] payload = Encoding.UTF8.GetBytes(eventText);
-            await AppendDataAsync(payload, token).ConfigureAwait(false);
-            await WriteDataFrameAsync(payload, false, token).ConfigureAwait(false);
+            if (HttpResponseFraming.AllowsContent(_Request.Method, StatusCode))
+            {
+                byte[] payload = Encoding.UTF8.GetBytes(eventText);
+                await WriteDataFrameAsync(payload, false, token).ConfigureAwait(false);
+            }
 
             if (isFinal && sendTrailers)
             {
@@ -276,7 +281,7 @@ namespace WatsonWebserver.Http3
         private async Task<bool> SendInternalAsync(byte[] payload, bool endStream, CancellationToken token)
         {
             byte[] responsePayload = payload ?? Array.Empty<byte>();
-            bool sendBody = !HttpMethod.HEAD.Equals(_Request.Method) && responsePayload.Length > 0;
+            bool sendBody = HttpResponseFraming.AllowsContent(_Request.Method, StatusCode) && responsePayload.Length > 0;
             bool sendTrailers = HasTrailers();
 
             ContentLength = responsePayload.Length;
@@ -311,10 +316,9 @@ namespace WatsonWebserver.Http3
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-            bool sendBody = !HttpMethod.HEAD.Equals(_Request.Method) && contentLength > 0;
+            bool sendBody = HttpResponseFraming.AllowsContent(_Request.Method, StatusCode) && contentLength > 0;
             bool sendTrailers = HasTrailers();
             ContentLength = contentLength;
-            EnsureBufferedResponseCapacity(contentLength);
 
             await WriteHeadersAsync(!sendBody && !sendTrailers, token).ConfigureAwait(false);
 
@@ -335,38 +339,6 @@ namespace WatsonWebserver.Http3
             MarkResponseCompleted();
             ResponseSent = true;
             return true;
-        }
-
-        private async Task AppendDataAsync(byte[] payload, CancellationToken token)
-        {
-            if (payload == null) throw new ArgumentNullException(nameof(payload));
-            if (payload.Length < 1) return;
-
-            if (_Data == null)
-            {
-                _Data = new MemoryStream();
-            }
-
-            _DataAsBytes = null;
-            _Data.Write(payload, 0, payload.Length);
-        }
-
-        private void EnsureBufferedResponseCapacity(long contentLength)
-        {
-            if (contentLength < 1) return;
-            if (contentLength > Int32.MaxValue) return;
-            if (_Data == null)
-            {
-                _Data = new MemoryStream();
-            }
-
-            if (_Data.Length > 0) return;
-
-            int desiredCapacity = (int)contentLength;
-            if (_Data.Capacity < desiredCapacity)
-            {
-                _Data.Capacity = desiredCapacity;
-            }
         }
 
         private void SetCachedResponseData(byte[] payload)
@@ -394,6 +366,8 @@ namespace WatsonWebserver.Http3
 
         private byte[] BuildEncodedResponseHeaders()
         {
+            EnsureValidFields(true);
+
             if (IsSimpleResponseHeaderPath())
             {
                 return GetEncodedSimpleResponseHeaders();
@@ -428,9 +402,6 @@ namespace WatsonWebserver.Http3
                         throw new IOException("Unexpected end of stream while reading HTTP/3 response payload.");
                     }
 
-                    _DataAsBytes = null;
-                    _Data.Write(buffer, 0, bytesRead);
-
                     bytesRemaining -= bytesRead;
                     await WriteFrameAsync((long)Http3FrameType.Data, buffer, 0, bytesRead, completeWrites && bytesRemaining == 0, token).ConfigureAwait(false);
                 }
@@ -443,6 +414,7 @@ namespace WatsonWebserver.Http3
 
         private async Task WriteTrailersAsync(CancellationToken token)
         {
+            EnsureValidFields(true);
             List<Http3HeaderField> trailerHeaders = BuildTrailerHeaders();
             byte[] encodedHeaders = Http3HeaderCodec.Encode(trailerHeaders);
             byte[] frameBytes = Http3FrameSerializer.SerializeFrame(new Http3Frame
@@ -568,9 +540,16 @@ namespace WatsonWebserver.Http3
                 emittedHeaders.Add("content-type");
             }
 
-            if (!ServerSentEvents && !ChunkedTransfer)
+            // RFC 9114 section 4.1.2: content-length must equal the DATA payload, so it is omitted for chunked
+            // and server-sent-event responses, whose length is unknown, and for 1xx and 204 responses.
+            if (HttpResponseFraming.ShouldSendContentLength(StatusCode, ChunkedTransfer, ServerSentEvents, ContentLength))
             {
                 headers.Add(new Http3HeaderField { Name = "content-length", Value = ContentLength.ToString() });
+                emittedHeaders.Add("content-length");
+            }
+            else if (!HttpResponseFraming.AllowsApplicationContentLength(StatusCode, ChunkedTransfer, ServerSentEvents))
+            {
+                // Suppress any application-supplied content-length as well.
                 emittedHeaders.Add("content-length");
             }
 
@@ -618,6 +597,7 @@ namespace WatsonWebserver.Http3
         {
             if (ServerSentEvents) return false;
             if (ChunkedTransfer) return false;
+            if (HttpResponseFraming.StatusForbidsContent(StatusCode)) return false;
             if (Headers != null && Headers.Count > 0) return false;
             if (_Settings.Headers.DefaultHeaders != null && _Settings.Headers.DefaultHeaders.Count > 0) return false;
             if (!String.IsNullOrEmpty(AltSvcHeaderBuilder.Build(_Settings))) return false;
@@ -691,7 +671,7 @@ namespace WatsonWebserver.Http3
                 for (int j = 0; j < values.Length; j++)
                 {
                     if (values[j] == null) continue;
-                    headers.Add(new Http3HeaderField { Name = lowerName, Value = values[j] });
+                    headers.Add(new Http3HeaderField { Name = lowerName, Value = HttpFieldValidator.TrimOptionalWhitespace(values[j]) });
                 }
 
                 emittedHeaders.Add(lowerName);
@@ -709,12 +689,13 @@ namespace WatsonWebserver.Http3
                 string name = entry.Key;
                 if (String.IsNullOrEmpty(name)) continue;
 
+                if (!HttpFieldValidator.IsValidName(name) || !HttpFieldValidator.IsValidValue(entry.Value)) continue;
                 string lowerName = NormalizeHeaderName(name);
                 if (IsDisallowedHttp3Header(lowerName, trailersOnly)) continue;
                 if (emittedHeaders.Contains(lowerName)) continue;
                 if (entry.Value == null) continue;
 
-                headers.Add(new Http3HeaderField { Name = lowerName, Value = entry.Value });
+                headers.Add(new Http3HeaderField { Name = lowerName, Value = HttpFieldValidator.TrimOptionalWhitespace(entry.Value) });
                 emittedHeaders.Add(lowerName);
             }
         }
@@ -782,6 +763,7 @@ namespace WatsonWebserver.Http3
                 || lowerName.Equals("proxy-connection", StringComparison.Ordinal)
                 || lowerName.Equals("transfer-encoding", StringComparison.Ordinal)
                 || lowerName.Equals("upgrade", StringComparison.Ordinal)
+                || lowerName.Equals("te", StringComparison.Ordinal)
                 || lowerName.Equals("host", StringComparison.Ordinal)
                 || lowerName.StartsWith(":", StringComparison.Ordinal))
             {

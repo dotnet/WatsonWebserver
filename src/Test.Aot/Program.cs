@@ -62,18 +62,23 @@ namespace Test.Aot
 
             int http1Port = GetFreePort();
             int http2Port = GetFreePort();
+            int http2StreamingPort = GetFreePort();
 
-            using (Webserver http1 = CreateServer(http1Port, false))
-            using (Webserver http2 = CreateServer(http2Port, true))
+            using (Webserver http1 = CreateServer(http1Port, false, false))
+            using (Webserver http2 = CreateServer(http2Port, true, false))
+            using (Webserver http2Streaming = CreateServer(http2StreamingPort, true, true))
             {
                 http1.Start();
                 http2.Start();
+                http2Streaming.Start();
                 await Task.Delay(250).ConfigureAwait(false);
 
                 try
                 {
                     await RunHttpChecksAsync("HTTP/1.1", http1Port, HttpVersion.Version11).ConfigureAwait(false);
                     await RunHttpChecksAsync("HTTP/2 h2c", http2Port, HttpVersion.Version20).ConfigureAwait(false);
+                    await RunUploadCheckAsync("HTTP/2 h2c", http2Port).ConfigureAwait(false);
+                    await RunUploadCheckAsync("HTTP/2 h2c streaming request bodies", http2StreamingPort).ConfigureAwait(false);
                     await RunWebSocketCheckAsync(http1Port).ConfigureAwait(false);
 
                     Check("Statistics :: Server statistics render", !String.IsNullOrEmpty(http1.Statistics.ToString()), "Statistics rendered empty.");
@@ -82,6 +87,7 @@ namespace Test.Aot
                 {
                     http1.Stop();
                     http2.Stop();
+                    http2Streaming.Stop();
                 }
             }
 
@@ -201,6 +207,12 @@ namespace Test.Aot
                 response = await client.GetAsync("chunked").ConfigureAwait(false);
                 body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 Check(label + " :: Chunked response", response.StatusCode == HttpStatusCode.OK && body == "first,last", Describe(response, body));
+                // Headers.ContentLength computes a length from buffered content, so inspect the header actually received.
+                Check(label + " :: Chunked response declares no content length", !response.Content.Headers.NonValidated.Contains("Content-Length"), Describe(response, body));
+
+                response = await client.GetAsync("nocontent").ConfigureAwait(false);
+                body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                Check(label + " :: 204 carries no body or content length", response.StatusCode == HttpStatusCode.NoContent && body.Length == 0 && !response.Content.Headers.NonValidated.Contains("Content-Length"), Describe(response, body));
 
                 response = await client.GetAsync("large").ConfigureAwait(false);
                 byte[] largeBody = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
@@ -218,6 +230,35 @@ namespace Test.Aot
                 body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 Check(label + " :: Default route", response.StatusCode == HttpStatusCode.NotFound, Describe(response, body));
             }
+        }
+
+        private static async Task RunUploadCheckAsync(string label, int port)
+        {
+            using (HttpClient client = new HttpClient())
+            {
+                client.BaseAddress = new Uri("http://127.0.0.1:" + port + "/");
+                client.DefaultRequestVersion = HttpVersion.Version20;
+                client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                client.Timeout = TimeSpan.FromSeconds(15);
+
+                // Larger than the default 65,535-byte stream window, so the upload only completes if credit is returned.
+                byte[] payload = new byte[300000];
+                for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+
+                using (ByteArrayContent content = new ByteArrayContent(payload))
+                {
+                    HttpResponseMessage response = await client.PostAsync("upload", content).ConfigureAwait(false);
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    Check(label + " :: ReadChunk upload", response.StatusCode == HttpStatusCode.OK && body == "bytes=300000;sum=" + Checksum(payload), Describe(response, body));
+                }
+            }
+        }
+
+        private static long Checksum(byte[] data)
+        {
+            long sum = 0;
+            for (int i = 0; i < data.Length; i++) sum = (sum * 31 + data[i]) % 1000000007L;
+            return sum;
         }
 
         private static async Task RunWebSocketCheckAsync(int port)
@@ -249,13 +290,14 @@ namespace Test.Aot
 
         #region Server
 
-        private static Webserver CreateServer(int port, bool http2)
+        private static Webserver CreateServer(int port, bool http2, bool streamRequestBodies)
         {
             WebserverSettings settings = new WebserverSettings("127.0.0.1", port, false);
             if (http2)
             {
                 settings.Protocols.EnableHttp2 = true;
                 settings.Protocols.EnableHttp2Cleartext = true;
+                settings.Protocols.StreamRequestBodies = streamRequestBodies;
             }
 
             settings.Timeout.DefaultTimeout = TimeSpan.FromMilliseconds(500);
@@ -285,6 +327,32 @@ namespace Test.Aot
                 ctx.Response.ChunkedTransfer = true;
                 await ctx.Response.SendChunk(Encoding.UTF8.GetBytes("first,"), false, ctx.Token).ConfigureAwait(false);
                 await ctx.Response.SendChunk(Encoding.UTF8.GetBytes("last"), true, ctx.Token).ConfigureAwait(false);
+            });
+
+            server.Routes.PreAuthentication.Static.Add(WatsonWebserver.Core.HttpMethod.GET, "/nocontent", async (HttpContextBase ctx) =>
+            {
+                ctx.Response.StatusCode = 204;
+                await ctx.Response.Send("discarded", ctx.Token).ConfigureAwait(false);
+            });
+
+            server.Routes.PreAuthentication.Static.Add(WatsonWebserver.Core.HttpMethod.POST, "/upload", async (HttpContextBase ctx) =>
+            {
+                long total = 0;
+                long sum = 0;
+                while (true)
+                {
+                    Chunk chunk = await ctx.Request.ReadChunk(ctx.Token).ConfigureAwait(false);
+                    if (chunk.Data != null)
+                    {
+                        for (int i = 0; i < chunk.Data.Length; i++) sum = (sum * 31 + chunk.Data[i]) % 1000000007L;
+                        total += chunk.Data.Length;
+                    }
+
+                    if (chunk.IsFinal) break;
+                }
+
+                ctx.Response.StatusCode = 200;
+                await ctx.Response.Send("bytes=" + total + ";sum=" + sum, ctx.Token).ConfigureAwait(false);
             });
 
             server.Routes.PreAuthentication.Static.Add(WatsonWebserver.Core.HttpMethod.GET, "/large", async (HttpContextBase ctx) =>

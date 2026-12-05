@@ -94,6 +94,20 @@ namespace Test.Shared
         /// <returns>Response envelope.</returns>
         internal static async Task<Http2ResponseEnvelope> ReadResponseAsync(NetworkStream stream, List<Http2RawFrame> headerFrames)
         {
+            return await ReadResponseAsync(stream, headerFrames, false).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Read a simple HTTP/2 response composed of response header frames followed by DATA frames.
+        /// Every response is checked against RFC 9113 section 8.1.1: a content-length field, when present, must equal
+        /// the total DATA payload, except for responses that carry no content (HEAD and 304).
+        /// </summary>
+        /// <param name="stream">Connected network stream.</param>
+        /// <param name="headerFrames">Optional response header frames collector.</param>
+        /// <param name="headRequest">True when the request method was HEAD.</param>
+        /// <returns>Response envelope.</returns>
+        internal static async Task<Http2ResponseEnvelope> ReadResponseAsync(NetworkStream stream, List<Http2RawFrame> headerFrames, bool headRequest)
+        {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
 
             Http2ResponseEnvelope response = new Http2ResponseEnvelope();
@@ -174,7 +188,43 @@ namespace Test.Shared
                 }
 
                 response.BodyString = Encoding.UTF8.GetString(bodyStream.ToArray());
+                AssertContentLengthMatchesData(response.Headers, bodyStream.Length, headRequest);
                 return response;
+            }
+        }
+
+        /// <summary>
+        /// Enforce RFC 9113 section 8.1.1 on a received response: when content-length is present it must equal the total
+        /// DATA payload.  Responses that carry no content (HEAD and 304) may declare a length without sending DATA,
+        /// and 1xx and 204 responses must not declare one at all.
+        /// </summary>
+        /// <param name="headers">Decoded response headers.</param>
+        /// <param name="dataBytes">Total DATA payload bytes received.</param>
+        /// <param name="headRequest">True when the request method was HEAD.</param>
+        internal static void AssertContentLengthMatchesData(NameValueCollection headers, long dataBytes, bool headRequest)
+        {
+            if (headers == null) throw new ArgumentNullException(nameof(headers));
+
+            string status = headers.Get(":status");
+            string contentLength = headers.Get("content-length");
+            if (contentLength == null) return;
+
+            if (status == "204" || (status != null && status.StartsWith("1", StringComparison.Ordinal)))
+            {
+                throw new IOException("HTTP/2 " + status + " response carried a content-length field, which RFC 9110 section 8.6 forbids.");
+            }
+
+            if (!Int64.TryParse(contentLength, out long declared))
+            {
+                throw new IOException("HTTP/2 response carried an invalid content-length: " + contentLength);
+            }
+
+            bool noContent = headRequest || status == "304";
+            if (noContent && dataBytes == 0) return;
+
+            if (declared != dataBytes)
+            {
+                throw new IOException("HTTP/2 response content-length " + declared + " does not match the " + dataBytes + " DATA bytes received (RFC 9113 section 8.1.1).");
             }
         }
 

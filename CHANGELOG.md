@@ -2,7 +2,73 @@
 
 ## Current Version
 
-`v7.3.2`
+`v8.0.0`
+
+## v8.0.0
+
+Protocol-compliance release. The major version reflects the smaller default response header set; see [Upgrading to 8.0.0](#upgrading-to-800).
+
+### HTTP/2 chunked responses
+
+- Fixed: a response written with `SendChunk()` on HTTP/2 declared the first chunk's size as `content-length` whenever the response had no extra headers and a known first-chunk length. RFC 9113 section 8.1.1 makes a `content-length` that does not equal the DATA total malformed, so curl/nghttp2, Go, Envoy, gRPC clients, and browsers reset the stream with `PROTOCOL_ERROR`. Streamed (chunked and server-sent event) responses on HTTP/2 and HTTP/3 now never carry `content-length`, and an application-set `Content-Length` header is not forwarded on them
+- Fixed: HTTP/1.1 no longer sends an application-set `Content-Length` together with `Transfer-Encoding: chunked` (RFC 9112 section 6.2), and ignores an application-set `Transfer-Encoding`
+
+### Streaming request bodies (HTTP/2 and HTTP/3)
+
+- Added `Settings.Protocols.StreamRequestBodies` (default `false`). When enabled, HTTP/2 and HTTP/3 requests are dispatched as soon as their headers arrive, and `Request.Data` is a forward-only stream the handler reads while the client is still sending. This enables long-lived uploads and bidirectional (gRPC-style) streaming
+- HTTP/2: connection-level credit is returned as DATA arrives and stream-level credit as the handler reads, so a slow handler applies backpressure to its own stream without blocking siblings. HTTP/3 reads DATA frames from the QUIC stream on demand, so QUIC flow control applies the backpressure
+- A body shorter or longer than its `content-length` resets the stream (`PROTOCOL_ERROR` / `H3_MESSAGE_ERROR`), a body over `IO.MaxRequestBodySize` resets it (`CANCEL` / `H3_REQUEST_CANCELLED`), and a client reset fails the pending read with `IOException`. Request trailers are available once the body has been read to the end
+- When the response completes before the body has been read, Watson sends `RST_STREAM(NO_ERROR)` (RFC 9113 section 8.1) or aborts reading with `H3_NO_ERROR` (RFC 9114 section 4.1)
+- `ReadChunk()` now works on HTTP/2 and HTTP/3 in both modes (previously it threw). Each chunk is the next block of body bytes; the chunk ending the body has `IsFinal` set
+- `Http2StreamStateMachine` transitions are now synchronized, because the connection read loop and handler tasks can both drive a streaming request
+
+### Response framing and field validation
+
+- Fixed: 1xx, 204, and 304 responses, and responses to HEAD, never carry content on any protocol (RFC 9110 sections 6.4.1, 9.3.2, 15.3.5, 15.4.5). Data a handler sends for them is discarded. On HTTP/2 a bodiless response ends the stream on its HEADERS frame
+- Fixed: 1xx and 204 responses no longer send `Content-Length` (RFC 9110 section 8.6), and 304 responses send it only when the handler set a nonzero length. 1xx and 204 never send `Transfer-Encoding`
+- Fixed: response header and trailer values containing CR, LF, or NUL, and names that are not valid tokens, were written to HTTP/1.1 responses verbatim, allowing response splitting. Such fields are now removed and the send throws `InvalidOperationException`, so the route's exception handling produces a 500. `DefaultHeaders` are validated at startup (`WebserverConfigurationException`)
+- HTTP/2 and HTTP/3 now trim leading and trailing whitespace from response field values (RFC 9113 section 8.2.1) and never send `TE` (RFC 9113 section 8.2.2)
+
+### Default response headers
+
+- Changed: `HeaderSettings.DefaultHeaders` now contains only `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, and `Access-Control-Expose-Headers`. `Accept`, `Accept-Language`, `Accept-Charset`, and `Host` are request fields with no defined meaning on a response; `Cache-Control: no-cache` disabled caching of every response; `Connection: close` was always overridden by Watson's keep-alive logic
+- `WebserverSettings.UseMachineHostname` only chose the value of the removed `Host` response header. It is retained for compatibility and no longer affects responses
+
+### HTTP/3
+
+- Fixed: malformed requests (invalid, duplicate, missing, or misplaced pseudo-headers, uppercase names, connection-specific headers, `content-length` mismatches, invalid trailers) are stream errors of type `H3_MESSAGE_ERROR`, as RFC 9114 section 4.1.2 requires. Previously they closed the whole connection and every other request on it
+- Fixed: QPACK literals with the never-indexed (N) bit were rejected. Clients set that bit on sensitive fields such as `authorization` and `cookie` (RFC 9204 section 4.5.6), so those requests failed. They are now accepted
+- Fixed: QPACK decoding failures close the connection with `QPACK_DECOMPRESSION_FAILED` (RFC 9204 section 2.2), and a nonexistent static-table index no longer escapes the stream handler as an unhandled exception
+- Fixed: a request stream that ends inside a frame is `H3_FRAME_ERROR` instead of being treated as complete, and control-stream or reserved frame types on a request stream are `H3_FRAME_UNEXPECTED` (RFC 9114 sections 7.1 and 7.2)
+- Fixed: request DATA is read incrementally instead of allocating each frame at its declared length; header sections are bounded by `Http3.MaxFieldSectionSize`, or `IO.MaxIncomingHeadersSize` when that is 0. A buffered body over `IO.MaxRequestBodySize` closes the connection with `H3_EXCESSIVE_LOAD`, matching HTTP/2's connection error
+- Fixed: Watson advertised `SETTINGS_MAX_FIELD_SECTION_SIZE = 0`, which tells clients that no request headers fit. With the default of 0 the setting is now omitted, meaning no advertised limit (RFC 9114 section 7.2.4.1)
+
+### Resource and flow-control hardening
+
+- Fixed: HTTP/2 pre-allocated a request buffer of the declared `content-length`, so a single HEADERS frame could allocate up to 2 GB. Pre-allocation is capped at 1 MiB and a declared length over `IO.MaxRequestBodySize` is rejected before any body arrives
+- Fixed: HTTP/2 and HTTP/3 kept a copy of every streamed (`SendChunk`, `SendEvent`, stream) response in memory for the life of the request. Streamed bytes are no longer retained
+- Fixed: HTTP/2 connection and stream WINDOW_UPDATE thresholds are now derived from the actual window sizes, so very small `InitialWindowSize` values no longer stall and very large values no longer delay credit
+- Fixed: HTTP/2 and HTTP/3 request `content-length` values must be plain digits (`+5` and ` 5` were accepted)
+
+### Tests
+
+- Added the `ProtocolCompliance` suite to `Test.Shared` (41 cases, consumed by all three runners): HTTP/1.1, HTTP/2, and HTTP/3 framing for chunked, trailer, 204, 304, and HEAD responses; CR/LF header rejection; default headers and their validation; HTTP/2 and HTTP/3 streaming (early dispatch, duplex echo, flow-control backpressure, `content-length` mismatches, client reset, trailers, body limits); HTTP/3 stream-versus-connection errors, truncated frames, control frames on request streams, and QPACK failures; and curl interoperability for HTTP/2 (and HTTP/3 where curl supports it), skipped when curl is not installed
+- Every raw HTTP/2 response read by the shared test utilities is now checked for a `content-length` that matches its DATA (RFC 9113 section 8.1.1)
+- Updated 16 legacy HTTP/3 cases to expect a stream error with a usable connection, and replaced the never-indexed QPACK case with a valid never-indexed field that must be accepted. Re-captured the HTTP/2 golden frame fixtures; the only difference is the removed default headers
+- h2spec 2.6.0 against dedicated h2c listeners, in both buffered and streaming modes: 144 of 144 applicable RFC 9113 checks pass, with the two RFC 7540 self-dependency checks not applicable as before
+- `Test.Aot` adds native AOT checks that chunked and 204 responses declare no length, and that a 300 KB HTTP/2 upload read with `ReadChunk()` completes in both buffered and streaming modes (49 checks on .NET 8 and .NET 10)
+- `Watson.Clients` 7.3.3 -> 8.0.0 (versioned in lockstep; no client code changes)
+
+### Upgrading to 8.0.0
+
+- **Default headers.** Responses no longer carry `Accept`, `Accept-Language`, `Accept-Charset`, `Cache-Control: no-cache`, or `Host`. If a client or cache relied on `Cache-Control: no-cache`, add it back: `settings.Headers.DefaultHeaders["Cache-Control"] = "no-cache";`. Server-sent event responses still send `Cache-Control: no-cache`
+- **HTTP/2 chunked responses** no longer carry `content-length`. A client that read the first chunk's length as the response length now reads the stream to its end, which is the correct behavior
+- **Bodiless responses.** Data sent for 204, 304, or HEAD responses is discarded, and 204 responses no longer include `Content-Length: 0`
+- **Invalid header values** (CR, LF, NUL, or a non-token name) now make the send throw instead of being written. Invalid `DefaultHeaders` fail at startup
+- **HTTP/3 malformed requests** reset only their stream. A client that relied on the connection closing must handle `H3_MESSAGE_ERROR` on the stream
+- **HTTP/3 never-indexed QPACK fields** are accepted, and QPACK errors use `QPACK_DECOMPRESSION_FAILED` (new `Http3ErrorCode.QpackDecompressionFailed`)
+- **Streaming request bodies** are opt-in. With `StreamRequestBodies` off, request handling is unchanged apart from `ReadChunk()` now working on HTTP/2 and HTTP/3
+- No public types or members were removed. Added: `ProtocolSettings.StreamRequestBodies` and `Http3ErrorCode.QpackDecompressionFailed`
 
 ## v7.3.2
 

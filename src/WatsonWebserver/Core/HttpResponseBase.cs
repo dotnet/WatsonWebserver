@@ -325,6 +325,41 @@
         }
 
         /// <summary>
+        /// Remove response fields that HTTP does not permit and throw when any were found.
+        /// A field is removed when its name is not a valid token or its value contains CR, LF, or NUL,
+        /// which would otherwise let it split or terminate the header section.
+        /// The offending fields are removed before the exception is thrown, so a fallback error response can still be sent.
+        /// </summary>
+        /// <param name="includeTrailers">True to validate trailers as well as headers.</param>
+        /// <exception cref="InvalidOperationException">One or more fields were invalid and have been removed.</exception>
+        protected internal void EnsureValidFields(bool includeTrailers)
+        {
+            string invalidField = null;
+
+            if (!HttpFieldValidator.IsValidValue(ContentType))
+            {
+                invalidField = WebserverConstants.HeaderContentType;
+                ContentType = String.Empty;
+            }
+
+            string invalidHeader = RemoveInvalidFields(_Headers);
+            if (invalidHeader != null) invalidField = invalidHeader;
+
+            if (includeTrailers)
+            {
+                string invalidTrailer = RemoveInvalidFields(_Trailers);
+                if (invalidTrailer != null) invalidField = invalidTrailer;
+            }
+
+            if (invalidField != null)
+            {
+                throw new InvalidOperationException(
+                    "Response field '" + invalidField + "' was removed because its name is not a valid HTTP token "
+                    + "or its value contains CR, LF, or NUL.");
+            }
+        }
+
+        /// <summary>
         /// Record a transport-level response failure.
         /// </summary>
         /// <param name="exception">Failure exception.</param>
@@ -359,6 +394,50 @@
         #endregion
 
         #region Private-Methods
+
+        private static string RemoveInvalidFields(NameValueCollection fields)
+        {
+            if (fields == null || fields.Count < 1) return null;
+
+            System.Collections.Generic.List<string> invalidKeys = null;
+
+            for (int i = 0; i < fields.Count; i++)
+            {
+                string key = fields.GetKey(i);
+                bool valid = HttpFieldValidator.IsValidName(key);
+
+                if (valid)
+                {
+                    string[] values = fields.GetValues(i);
+                    if (values != null)
+                    {
+                        for (int j = 0; j < values.Length; j++)
+                        {
+                            if (!HttpFieldValidator.IsValidValue(values[j]))
+                            {
+                                valid = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!valid)
+                {
+                    if (invalidKeys == null) invalidKeys = new System.Collections.Generic.List<string>();
+                    invalidKeys.Add(key);
+                }
+            }
+
+            if (invalidKeys == null) return null;
+
+            for (int i = 0; i < invalidKeys.Count; i++)
+            {
+                fields.Remove(invalidKeys[i]);
+            }
+
+            return invalidKeys[0] ?? String.Empty;
+        }
 
         private static double GetElapsedMilliseconds(long startTicks, long endTicks)
         {

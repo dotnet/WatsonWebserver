@@ -100,6 +100,25 @@
             }
 
             ValidateWebSocketSettings(settings.WebSockets);
+            ValidateDefaultHeaders(settings.Headers);
+        }
+
+        private static void ValidateDefaultHeaders(HeaderSettings settings)
+        {
+            if (settings == null || settings.DefaultHeaders == null) return;
+
+            foreach (System.Collections.Generic.KeyValuePair<string, string> header in settings.DefaultHeaders)
+            {
+                if (!HttpFieldValidator.IsValidName(header.Key))
+                {
+                    throw new WebserverConfigurationException("Default header name '" + header.Key + "' is not a valid HTTP field name.");
+                }
+
+                if (!HttpFieldValidator.IsValidValue(header.Value))
+                {
+                    throw new WebserverConfigurationException("Default header '" + header.Key + "' has a value containing CR, LF, or NUL.");
+                }
+            }
         }
 
         private static void ValidateWebSocketSettings(WebSocketSettings settings)

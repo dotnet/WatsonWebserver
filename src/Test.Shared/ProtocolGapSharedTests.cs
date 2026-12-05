@@ -720,6 +720,7 @@ namespace Test.Shared
                     if (endStreamOnHeaders)
                     {
                         accumulator.Response.BodyString = Encoding.UTF8.GetString(accumulator.Body.ToArray());
+                        Http2SharedTestUtilities.AssertContentLengthMatchesData(accumulator.Response.Headers, accumulator.Body.Length, false);
                         completedResponses.Add(new Http2CompletedResponse
                         {
                             StreamIdentifier = frame.Header.StreamIdentifier,
@@ -740,6 +741,7 @@ namespace Test.Shared
                     if (endStreamOnData)
                     {
                         accumulator.Response.BodyString = Encoding.UTF8.GetString(accumulator.Body.ToArray());
+                        Http2SharedTestUtilities.AssertContentLengthMatchesData(accumulator.Response.Headers, accumulator.Body.Length, false);
                         completedResponses.Add(new Http2CompletedResponse
                         {
                             StreamIdentifier = frame.Header.StreamIdentifier,

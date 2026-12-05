@@ -5579,7 +5579,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Invalid Trailer PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Invalid Trailer PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5598,36 +5598,8 @@ namespace Test.Shared
                         {
                             await WriteHttp3RequestAsync(requestStream, "POST", "localhost:" + primaryPort.ToString(), "/test/http2-request-trailers", requestBody, requestHeaders, invalidTrailerHeaders).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                try
-                                {
-                                    await WriteHttp3RequestAsync(followupStream, "GET", "localhost:" + primaryPort.ToString(), "/test/get", null, null, null).ConfigureAwait(false);
-                                    await Http3MessageSerializer.ReadMessageAsync(followupStream, CancellationToken.None).ConfigureAwait(false);
-                                    return false;
-                                }
-                                catch (Exception)
-                                {
-                                    return true;
-                                }
-                                finally
-                                {
-                                    await followupStream.DisposeAsync().ConfigureAwait(false);
-                                }
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5636,7 +5608,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Uppercase Trailer Name Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Uppercase Trailer Name Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5655,36 +5627,8 @@ namespace Test.Shared
                         {
                             await WriteHttp3RequestAsync(requestStream, "POST", "localhost:" + primaryPort.ToString(), "/test/http2-request-trailers", requestBody, requestHeaders, invalidTrailerHeaders).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                try
-                                {
-                                    await WriteHttp3RequestAsync(followupStream, "GET", "localhost:" + primaryPort.ToString(), "/test/get", null, null, null).ConfigureAwait(false);
-                                    await Http3MessageSerializer.ReadMessageAsync(followupStream, CancellationToken.None).ConfigureAwait(false);
-                                    return false;
-                                }
-                                catch (Exception)
-                                {
-                                    return true;
-                                }
-                                finally
-                                {
-                                    await followupStream.DisposeAsync().ConfigureAwait(false);
-                                }
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5693,7 +5637,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Empty Trailer Name Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Empty Trailer Name Is Rejected", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5733,7 +5677,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Uppercase Header Name Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Uppercase Header Name Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5751,24 +5695,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5777,7 +5705,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Connection Header Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Connection Header Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5795,24 +5723,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5821,7 +5733,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Invalid TE Header Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Invalid TE Header Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5839,24 +5751,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5865,7 +5761,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - PseudoHeader After Regular Header Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - PseudoHeader After Regular Header Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5883,24 +5779,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5909,7 +5789,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Method PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Method PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5927,24 +5807,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5953,7 +5817,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Scheme PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Scheme PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -5971,24 +5835,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -5997,7 +5845,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Authority PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Authority PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6015,24 +5863,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6041,7 +5873,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Missing Scheme PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Missing Scheme PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6057,24 +5889,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6083,7 +5899,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Relative Path Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Relative Path Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6100,24 +5916,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6126,7 +5926,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Unsupported PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Unsupported PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6144,24 +5944,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6170,7 +5954,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Path PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Duplicate Path PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6188,24 +5972,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6214,7 +5982,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Missing Method PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Missing Method PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6230,24 +5998,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6256,7 +6008,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Missing Path PseudoHeader Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Missing Path PseudoHeader Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6272,24 +6024,8 @@ namespace Test.Shared
                         {
                             await WriteRawHttp3RequestAsync(requestStream, invalidHeaders, null, null).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6453,7 +6189,7 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - Trailer ContentLength Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - Trailer ContentLength Resets Stream", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
@@ -6472,24 +6208,8 @@ namespace Test.Shared
                         {
                             await WriteHttp3RequestAsync(requestStream, "POST", "localhost:" + primaryPort.ToString(), "/test/http2-request-trailers", requestBody, requestHeaders, invalidTrailerHeaders).ConfigureAwait(false);
 
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            // RFC 9114 section 4.1.2: a malformed request is a stream error; the connection stays usable.
+                            return await ExpectHttp3MessageErrorAndUsableConnectionAsync(connection, requestStream).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -6559,36 +6279,32 @@ namespace Test.Shared
                     }
                 }).ConfigureAwait(false);
 
-                await ExecuteTest("HTTP/3 QUIC Transport - NeverIndexed Qpack Header Block Closes Connection", async () =>
+                await ExecuteTest("HTTP/3 QUIC Transport - NeverIndexed Qpack Literal Is Accepted", async () =>
                 {
                     await using (QuicConnection connection = await ConnectHttp3ClientAsync(primaryPort).ConfigureAwait(false))
                     {
                         await PerformHttp3ClientHandshakeAsync(connection).ConfigureAwait(false);
 
-                        byte[] invalidHeaderBlock = new byte[] { 0x00, 0x00, 0x30, 0x01, 0x61, 0x01, 0x62 };
+                        List<Http3HeaderField> requestHeaders = new List<Http3HeaderField>();
+                        requestHeaders.Add(new Http3HeaderField { Name = ":method", Value = "GET" });
+                        requestHeaders.Add(new Http3HeaderField { Name = ":scheme", Value = "https" });
+                        requestHeaders.Add(new Http3HeaderField { Name = ":authority", Value = "localhost:" + primaryPort.ToString() });
+                        requestHeaders.Add(new Http3HeaderField { Name = ":path", Value = "/test/get" });
+                        byte[] encoded = Http3HeaderCodec.Encode(requestHeaders);
+
+                        // RFC 9204 section 4.5.6: literal field line with literal name and the N (never-indexed) bit set,
+                        // as clients send for sensitive fields.  Name "x-k" (3 bytes), value "y".
+                        byte[] neverIndexed = new byte[] { 0x33, 0x78, 0x2D, 0x6B, 0x01, 0x79 };
+                        byte[] headerBlock = new byte[encoded.Length + neverIndexed.Length];
+                        Buffer.BlockCopy(encoded, 0, headerBlock, 0, encoded.Length);
+                        Buffer.BlockCopy(neverIndexed, 0, headerBlock, encoded.Length, neverIndexed.Length);
+
                         QuicStream requestStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
                         try
                         {
-                            await WriteRawHttp3RequestPayloadAsync(requestStream, invalidHeaderBlock, null, null).ConfigureAwait(false);
-
-                            try
-                            {
-                                await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception)
-                            {
-                            }
-
-                            try
-                            {
-                                QuicStream followupStream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, CancellationToken.None).ConfigureAwait(false);
-                                await followupStream.DisposeAsync().ConfigureAwait(false);
-                                return false;
-                            }
-                            catch (Exception)
-                            {
-                                return true;
-                            }
+                            await WriteRawHttp3RequestPayloadAsync(requestStream, headerBlock, null, null).ConfigureAwait(false);
+                            Http3MessageBody response = await Http3MessageSerializer.ReadMessageAsync(requestStream, CancellationToken.None).ConfigureAwait(false);
+                            return DecodeHttp3Headers(response.Headers.HeaderBlock).Get(":status") == "200";
                         }
                         finally
                         {
@@ -8723,6 +8439,40 @@ namespace Test.Shared
         }
 
         /// <summary>
+        /// Expect a request stream to be aborted with H3_MESSAGE_ERROR, then prove the connection still serves requests.
+        /// </summary>
+        /// <param name="connection">QUIC connection.</param>
+        /// <param name="requestStream">Request stream carrying the malformed request.</param>
+        /// <returns>True when the stream failed with H3_MESSAGE_ERROR and a follow-up request succeeded.</returns>
+        private static async Task<bool> ExpectHttp3MessageErrorAndUsableConnectionAsync(QuicConnection connection, QuicStream requestStream)
+        {
+            if (connection == null) throw new ArgumentNullException(nameof(connection));
+            if (requestStream == null) throw new ArgumentNullException(nameof(requestStream));
+
+            long? errorCode = null;
+            try
+            {
+                using (CancellationTokenSource cts = new CancellationTokenSource(5000))
+                {
+                    await Http3MessageSerializer.ReadMessageAsync(requestStream, cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (QuicException e)
+            {
+                errorCode = e.ApplicationErrorCode;
+            }
+            catch (Exception)
+            {
+            }
+
+            if (errorCode != (long)Http3ErrorCode.MessageError) return false;
+
+            int port = ((IPEndPoint)connection.RemoteEndPoint).Port;
+            Http3MessageBody followup = await SendHttp3RequestAsync(connection, "GET", "localhost:" + port.ToString(), "/test/get", null, null, null).ConfigureAwait(false);
+            return DecodeHttp3Headers(followup.Headers.HeaderBlock).Get(":status") == "200";
+        }
+
+        /// <summary>
         /// Decode an HTTP/3 header block into a name-value collection.
         /// </summary>
         /// <param name="payload">Encoded header block.</param>
@@ -8881,6 +8631,7 @@ namespace Test.Shared
                     if (endStreamOnHeaders)
                     {
                         accumulator.Response.BodyString = Encoding.UTF8.GetString(accumulator.Body.ToArray());
+                        Http2SharedTestUtilities.AssertContentLengthMatchesData(accumulator.Response.Headers, accumulator.Body.Length, false);
                         completedResponses.Add(new Http2CompletedResponse
                         {
                             StreamIdentifier = frame.Header.StreamIdentifier,
@@ -8901,6 +8652,7 @@ namespace Test.Shared
                     if (endStreamOnData)
                     {
                         accumulator.Response.BodyString = Encoding.UTF8.GetString(accumulator.Body.ToArray());
+                        Http2SharedTestUtilities.AssertContentLengthMatchesData(accumulator.Response.Headers, accumulator.Body.Length, false);
                         completedResponses.Add(new Http2CompletedResponse
                         {
                             StreamIdentifier = frame.Header.StreamIdentifier,

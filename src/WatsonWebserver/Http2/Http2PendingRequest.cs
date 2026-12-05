@@ -6,7 +6,8 @@ namespace WatsonWebserver.Http2
     using WatsonWebserver.Core;
 
     /// <summary>
-    /// Pending HTTP/2 request state awaiting END_STREAM.
+    /// HTTP/2 request state kept until END_STREAM.  A buffered request is dispatched at END_STREAM; a streaming
+    /// request is dispatched when its header section arrives and its body is fed through <see cref="StreamingBody"/>.
     /// </summary>
     internal class Http2PendingRequest : IDisposable
     {
@@ -167,6 +168,16 @@ namespace WatsonWebserver.Http2
             }
         }
 
+        /// <summary>
+        /// Body stream for a request dispatched before END_STREAM; null for a buffered request.
+        /// </summary>
+        internal Http2RequestBodyStream StreamingBody { get; set; } = null;
+
+        /// <summary>
+        /// Body bytes received so far for a streaming request.
+        /// </summary>
+        internal long StreamingBytesReceived { get; set; } = 0;
+
         internal MemoryStream DetachBodyStream()
         {
             MemoryStream body = BodyOrNull;
@@ -178,6 +189,12 @@ namespace WatsonWebserver.Http2
 
         internal void ReleaseResources()
         {
+            if (StreamingBody != null)
+            {
+                // The stream was reset or abandoned before END_STREAM; the handler's reads fail.
+                StreamingBody.Fail(new IOException("The HTTP/2 stream was reset before the request body was complete."));
+            }
+
             if (_Body != null)
             {
                 _Body.Dispose();

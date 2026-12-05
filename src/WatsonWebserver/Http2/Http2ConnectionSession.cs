@@ -72,6 +72,7 @@ namespace WatsonWebserver.Http2
             try
             {
                 _ReadTimeoutTokenSource = readTimeoutTokenSource;
+                _ConnectionToken = token;
                 Http2HandshakeResult handshake = await Http2ConnectionHandshake.ReadClientHandshakeAsync(_Stream, token).ConfigureAwait(false);
                 _RemoteSettings = handshake.RemoteSettings;
                 _State = Http2ConnectionState.Open;
@@ -134,6 +135,9 @@ namespace WatsonWebserver.Http2
             {
                 _ReadTimeoutTokenSource = null;
                 _Writer = null;
+
+                // Fail request bodies that will never complete, so handlers waiting on them can finish.
+                ReleasePendingRequests();
                 await WaitForActiveRequestsAsync().ConfigureAwait(false);
             }
         }
@@ -196,7 +200,14 @@ namespace WatsonWebserver.Http2
         private int _ConnectionSendWindow;
         private int _PendingConnectionReceiveWindowUpdate = 0;
         private CancellationTokenSource _ReadTimeoutTokenSource = null;
+        private CancellationToken _ConnectionToken = CancellationToken.None;
         private readonly HpackDecoderContext _HpackDecoderContext;
+
+        /// <summary>
+        /// Largest declared content-length for which a buffered request body is allocated up front.
+        /// Larger bodies grow as DATA arrives, so a declared length alone cannot force a large allocation.
+        /// </summary>
+        private const int MaxPreallocatedBodyBytes = 1048576;
 
         private sealed class ActiveHttp2Request
         {
@@ -410,6 +421,12 @@ namespace WatsonWebserver.Http2
                     MergeTrailers(pendingRequest.Trailers, trailers);
                     stateMachine.ReceiveHeaders(true);
                     pendingRequest = TakePendingRequest(frame.Header.StreamIdentifier);
+                    if (pendingRequest.StreamingBody != null)
+                    {
+                        await CompleteStreamingBodyAsync(writer, frame.Header.StreamIdentifier, stateMachine, pendingRequest, token).ConfigureAwait(false);
+                        return;
+                    }
+
                     await DispatchRequestAsync(writer, frame.Header.StreamIdentifier, stateMachine, pendingRequest, token).ConfigureAwait(false);
                     return;
                 }
@@ -417,12 +434,19 @@ namespace WatsonWebserver.Http2
                 stateMachine.ReceiveHeaders(endStream);
                 if (!endStream)
                 {
-                    Http2PendingRequest createdPendingRequest = ParsePendingRequest(headerBlock);
+                    bool streaming = _Settings.Protocols.StreamRequestBodies;
+                    Http2PendingRequest createdPendingRequest = ParsePendingRequest(headerBlock, !streaming);
                     StorePendingRequest(frame.Header.StreamIdentifier, createdPendingRequest);
+
+                    if (streaming)
+                    {
+                        await DispatchStreamingRequestAsync(writer, frame.Header.StreamIdentifier, stateMachine, createdPendingRequest, token).ConfigureAwait(false);
+                    }
+
                     return;
                 }
 
-                Http2PendingRequest completedRequest = ParsePendingRequest(headerBlock);
+                Http2PendingRequest completedRequest = ParsePendingRequest(headerBlock, false);
                 await DispatchRequestAsync(writer, frame.Header.StreamIdentifier, stateMachine, completedRequest, token).ConfigureAwait(false);
             }
             catch (Http2ProtocolException ex)
@@ -490,6 +514,12 @@ namespace WatsonWebserver.Http2
                 if (!TryGetPendingRequest(frame.Header.StreamIdentifier, out Http2PendingRequest pendingRequest))
                 {
                     await SendGoAwayAsync(writer, frame.Header.StreamIdentifier, Http2ErrorCode.ProtocolError, "Received DATA without a pending request header block.", token).ConfigureAwait(false);
+                    return;
+                }
+
+                if (pendingRequest.StreamingBody != null)
+                {
+                    await HandleStreamingDataAsync(writer, frame, stateMachine, pendingRequest, dataPayload, endStream, token).ConfigureAwait(false);
                     return;
                 }
 
@@ -561,11 +591,151 @@ namespace WatsonWebserver.Http2
             _ = ObserveRequestTaskAsync(streamIdentifier, requestTask);
         }
 
+        private async Task DispatchStreamingRequestAsync(Http2ConnectionWriter writer, int streamIdentifier, Http2StreamStateMachine stateMachine, Http2PendingRequest pendingRequest, CancellationToken token)
+        {
+            pendingRequest.StreamingBody = new Http2RequestBodyStream(count => OnStreamingBodyConsumed(streamIdentifier, count));
+
+            if (_Settings.IO.MaxRequestBodySize > 0
+                && pendingRequest.ExpectedContentLength.HasValue
+                && pendingRequest.ExpectedContentLength.Value > _Settings.IO.MaxRequestBodySize)
+            {
+                await ResetStreamingRequestAsync(writer, streamIdentifier, pendingRequest, Http2ErrorCode.Cancel,
+                    "Declared request body size " + pendingRequest.ExpectedContentLength.Value + " exceeds maximum allowed size " + _Settings.IO.MaxRequestBodySize + ".", token).ConfigureAwait(false);
+                return;
+            }
+
+            await DispatchRequestAsync(writer, streamIdentifier, stateMachine, pendingRequest, token).ConfigureAwait(false);
+        }
+
+        private async Task HandleStreamingDataAsync(Http2ConnectionWriter writer, Http2RawFrame frame, Http2StreamStateMachine stateMachine, Http2PendingRequest pendingRequest, ArraySegment<byte> dataPayload, bool endStream, CancellationToken token)
+        {
+            int streamIdentifier = frame.Header.StreamIdentifier;
+            int paddingLength = frame.Payload.Length - dataPayload.Count;
+
+            // Connection credit is returned on receipt, so a slow handler cannot stall sibling streams; the bytes it
+            // has not read are bounded by its stream window.  Stream credit is returned as the handler reads, except
+            // for padding, which is never delivered to it.
+            await ReplenishConnectionReceiveWindowAsync(writer, frame.Payload.Length, endStream, token).ConfigureAwait(false);
+            if (paddingLength > 0 && !endStream)
+            {
+                await ReplenishStreamReceiveWindowAsync(writer, streamIdentifier, paddingLength, false, token, TryGetWriteGate(streamIdentifier)).ConfigureAwait(false);
+            }
+
+            long received = pendingRequest.StreamingBytesReceived + dataPayload.Count;
+            pendingRequest.StreamingBytesReceived = received;
+
+            if (pendingRequest.ExpectedContentLength.HasValue && received > pendingRequest.ExpectedContentLength.Value)
+            {
+                // RFC 9113 section 8.1.1: a body longer than content-length is malformed, a stream error.
+                await ResetStreamingRequestAsync(writer, streamIdentifier, pendingRequest, Http2ErrorCode.ProtocolError,
+                    "The HTTP/2 request body exceeds the declared content-length.", token).ConfigureAwait(false);
+                return;
+            }
+
+            if (_Settings.IO.MaxRequestBodySize > 0 && received > _Settings.IO.MaxRequestBodySize)
+            {
+                await ResetStreamingRequestAsync(writer, streamIdentifier, pendingRequest, Http2ErrorCode.Cancel,
+                    "Request body size " + received + " exceeds maximum allowed size " + _Settings.IO.MaxRequestBodySize + ".", token).ConfigureAwait(false);
+                return;
+            }
+
+            if (dataPayload.Count > 0)
+            {
+                pendingRequest.StreamingBody.Append(dataPayload.Array, dataPayload.Offset, dataPayload.Count);
+            }
+
+            if (endStream)
+            {
+                Http2PendingRequest completedRequest = TakePendingRequest(streamIdentifier);
+                if (completedRequest != null)
+                {
+                    await CompleteStreamingBodyAsync(writer, streamIdentifier, stateMachine, completedRequest, token).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private async Task CompleteStreamingBodyAsync(Http2ConnectionWriter writer, int streamIdentifier, Http2StreamStateMachine stateMachine, Http2PendingRequest pendingRequest, CancellationToken token)
+        {
+            if (pendingRequest.ExpectedContentLength.HasValue
+                && pendingRequest.ExpectedContentLength.Value != pendingRequest.StreamingBytesReceived)
+            {
+                // RFC 9113 section 8.1.1: a body shorter than content-length is malformed, a stream error.
+                await ResetStreamingRequestAsync(writer, streamIdentifier, pendingRequest, Http2ErrorCode.ProtocolError,
+                    "The HTTP/2 request body is shorter than the declared content-length.", token).ConfigureAwait(false);
+                return;
+            }
+
+            pendingRequest.StreamingBody.Complete();
+
+            // The client has finished sending, so no more stream credit is needed.
+            lock (_FlowControlLock)
+            {
+                _PendingStreamReceiveWindowUpdates.Remove(streamIdentifier);
+            }
+
+            if (stateMachine.State == Http2StreamState.Closed)
+            {
+                bool active;
+                lock (_SessionLock) active = _ActiveRequests.ContainsKey(streamIdentifier);
+
+                if (!active)
+                {
+                    // The handler already finished; release the stream now that both directions are closed.
+                    RemoveStreamState(streamIdentifier);
+                    RemoveStreamFlowControlState(streamIdentifier);
+                }
+            }
+        }
+
+        private async Task ResetStreamingRequestAsync(Http2ConnectionWriter writer, int streamIdentifier, Http2PendingRequest pendingRequest, Http2ErrorCode errorCode, string message, CancellationToken token)
+        {
+            if (pendingRequest.StreamingBody != null)
+            {
+                pendingRequest.StreamingBody.Fail(new IOException(message));
+            }
+
+            if (!await SendRstStreamAsync(writer, streamIdentifier, errorCode, token).ConfigureAwait(false))
+            {
+                RemovePendingRequest(streamIdentifier);
+            }
+        }
+
+        private void OnStreamingBodyConsumed(int streamIdentifier, int count)
+        {
+            Http2ConnectionWriter writer = _Writer;
+            if (writer == null || count < 1) return;
+            _ = ReturnStreamCreditAsync(writer, streamIdentifier, count);
+        }
+
+        private async Task ReturnStreamCreditAsync(Http2ConnectionWriter writer, int streamIdentifier, int count)
+        {
+            try
+            {
+                Http2StreamWriteGate gate = TryGetWriteGate(streamIdentifier);
+                if (gate == null) return;
+                await ReplenishStreamReceiveWindowAsync(writer, streamIdentifier, count, false, _ConnectionToken, gate).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The connection is closing; there is no stream left to return credit to.
+            }
+        }
+
+        private Http2StreamWriteGate TryGetWriteGate(int streamIdentifier)
+        {
+            lock (_SessionLock)
+            {
+                return _WriteGates.TryGetValue(streamIdentifier, out Http2StreamWriteGate gate) ? gate : null;
+            }
+        }
+
         private async Task ProcessPendingRequestAsync(Http2ConnectionWriter writer, int streamIdentifier, Http2StreamStateMachine stateMachine, Http2Request request, CancellationToken token)
         {
             if (writer == null) throw new ArgumentNullException(nameof(writer));
             if (stateMachine == null) throw new ArgumentNullException(nameof(stateMachine));
             if (request == null) throw new ArgumentNullException(nameof(request));
+
+            Http2RequestBodyStream streamingBody = request.Data as Http2RequestBodyStream;
 
             Http2Context context = null;
             CancellationTokenSource requestTokenSource = null;
@@ -610,6 +780,19 @@ namespace WatsonWebserver.Http2
             finally
             {
                 RemoveActiveRequest(streamIdentifier);
+
+                if (streamingBody != null
+                    && !streamingBody.ReceiveCompleted
+                    && context != null
+                    && context.Response.ResponseCompleted)
+                {
+                    // RFC 9113 section 8.1: the response is complete but the client is still sending the request.
+                    // RST_STREAM with NO_ERROR asks it to stop without signaling an error.
+                    try { await SendRstStreamAsync(writer, streamIdentifier, Http2ErrorCode.NoError, token).ConfigureAwait(false); }
+                    catch (IOException) { }
+                    catch (ObjectDisposedException) { }
+                    catch (OperationCanceledException) { }
+                }
 
                 if (stateMachine.State == Http2StreamState.Closed)
                 {
@@ -705,7 +888,7 @@ namespace WatsonWebserver.Http2
             }
         }
 
-        private Http2PendingRequest ParsePendingRequest(byte[] headerBlockFragment)
+        private Http2PendingRequest ParsePendingRequest(byte[] headerBlockFragment, bool allocateBody)
         {
             if (headerBlockFragment == null) throw new ArgumentNullException(nameof(headerBlockFragment));
 
@@ -797,9 +980,19 @@ namespace WatsonWebserver.Http2
             pendingRequest.Headers = headers.ToArray();
             pendingRequest.ExpectedContentLength = GetExpectedContentLength(headers);
 
-            if (pendingRequest.ExpectedContentLength.HasValue
+            if (allocateBody
+                && pendingRequest.ExpectedContentLength.HasValue
+                && _Settings.IO.MaxRequestBodySize > 0
+                && pendingRequest.ExpectedContentLength.Value > _Settings.IO.MaxRequestBodySize)
+            {
+                // Reject before any body arrives, the same way an oversized body is rejected as it arrives.
+                throw new Http2ProtocolException(Http2ErrorCode.ProtocolError, "Declared request body size " + pendingRequest.ExpectedContentLength.Value + " exceeds maximum allowed size " + _Settings.IO.MaxRequestBodySize + ".");
+            }
+
+            if (allocateBody
+                && pendingRequest.ExpectedContentLength.HasValue
                 && pendingRequest.ExpectedContentLength.Value > 0
-                && pendingRequest.ExpectedContentLength.Value <= Int32.MaxValue)
+                && pendingRequest.ExpectedContentLength.Value <= MaxPreallocatedBodyBytes)
             {
                 pendingRequest.InitializeExactBodyBuffer((int)pendingRequest.ExpectedContentLength.Value);
             }
@@ -844,7 +1037,7 @@ namespace WatsonWebserver.Http2
             string contentLengthHeader = GetHeaderValue(headers, WebserverConstants.HeaderContentLength);
             if (String.IsNullOrEmpty(contentLengthHeader)) return null;
 
-            if (!Int64.TryParse(contentLengthHeader, out long parsedContentLength) || parsedContentLength < 0)
+            if (!HttpFieldValidator.TryParseContentLength(contentLengthHeader, out long parsedContentLength))
             {
                 throw new Http2ProtocolException(Http2ErrorCode.ProtocolError, "HTTP/2 Content-Length must be a non-negative integer.");
             }
@@ -855,6 +1048,24 @@ namespace WatsonWebserver.Http2
         private Http2Request BuildRequest(Http2PendingRequest pendingRequest)
         {
             if (pendingRequest == null) throw new ArgumentNullException(nameof(pendingRequest));
+
+            if (pendingRequest.StreamingBody != null)
+            {
+                return new Http2Request(
+                    _Settings,
+                    new SourceDetails(_SourceIpAddress, _Source.Port),
+                    new DestinationDetails(_DestinationIpAddress, _Destination.Port, !String.IsNullOrEmpty(pendingRequest.Authority) ? pendingRequest.Authority : _Settings.Hostname),
+                    pendingRequest.Method,
+                    pendingRequest.MethodRaw,
+                    pendingRequest.Scheme,
+                    pendingRequest.Authority,
+                    pendingRequest.Path,
+                    pendingRequest.Headers,
+                    pendingRequest.Trailers,
+                    pendingRequest.StreamingBody,
+                    pendingRequest.ExpectedContentLength ?? 0,
+                    true);
+            }
 
             MemoryStream body = pendingRequest.DetachBodyStream();
             Stream bodyStream = body != null ? (Stream)body : Stream.Null;
@@ -1109,51 +1320,95 @@ namespace WatsonWebserver.Http2
             if (writer == null) throw new ArgumentNullException(nameof(writer));
             if (increment < 1) return;
 
-            int connectionIncrementToSend = 0;
-            int streamIncrementToSend = 0;
-            int threshold = Math.Max(16384, _Settings.Protocols.Http2.InitialWindowSize / 2);
+            await ReplenishConnectionReceiveWindowAsync(writer, increment, endStream, token).ConfigureAwait(false);
+            await ReplenishStreamReceiveWindowAsync(writer, streamIdentifier, increment, endStream, token).ConfigureAwait(false);
+        }
+
+        private async Task ReplenishConnectionReceiveWindowAsync(Http2ConnectionWriter writer, int increment, bool flush, CancellationToken token)
+        {
+            if (writer == null) throw new ArgumentNullException(nameof(writer));
+            if (increment < 1) return;
+
+            int incrementToSend = 0;
+            int threshold = GetConnectionWindowUpdateThreshold();
 
             lock (_FlowControlLock)
             {
                 _PendingConnectionReceiveWindowUpdate = AddFlowControlWindow(_PendingConnectionReceiveWindowUpdate, increment);
-                if (_PendingConnectionReceiveWindowUpdate >= threshold || endStream)
+                if (_PendingConnectionReceiveWindowUpdate >= threshold || flush)
                 {
-                    connectionIncrementToSend = _PendingConnectionReceiveWindowUpdate;
-                    _ConnectionReceiveWindow = AddFlowControlWindow(_ConnectionReceiveWindow, connectionIncrementToSend);
+                    incrementToSend = _PendingConnectionReceiveWindowUpdate;
+                    _ConnectionReceiveWindow = AddFlowControlWindow(_ConnectionReceiveWindow, incrementToSend);
                     _PendingConnectionReceiveWindowUpdate = 0;
-                }
-
-                if (_PendingStreamReceiveWindowUpdates.ContainsKey(streamIdentifier))
-                {
-                    _PendingStreamReceiveWindowUpdates[streamIdentifier] = AddFlowControlWindow(_PendingStreamReceiveWindowUpdates[streamIdentifier], increment);
-                    if (_PendingStreamReceiveWindowUpdates[streamIdentifier] >= threshold || endStream)
-                    {
-                        streamIncrementToSend = _PendingStreamReceiveWindowUpdates[streamIdentifier];
-                        if (_StreamReceiveWindows.ContainsKey(streamIdentifier))
-                        {
-                            _StreamReceiveWindows[streamIdentifier] = AddFlowControlWindow(_StreamReceiveWindows[streamIdentifier], streamIncrementToSend);
-                        }
-
-                        _PendingStreamReceiveWindowUpdates[streamIdentifier] = 0;
-                    }
                 }
             }
 
-            if (connectionIncrementToSend > 0)
+            if (incrementToSend > 0)
             {
                 Http2WindowUpdateFrame connectionUpdate = new Http2WindowUpdateFrame();
                 connectionUpdate.StreamIdentifier = 0;
-                connectionUpdate.WindowSizeIncrement = connectionIncrementToSend;
+                connectionUpdate.WindowSizeIncrement = incrementToSend;
                 await writer.WriteFrameAsync(Http2FrameSerializer.CreateWindowUpdateFrame(connectionUpdate), token).ConfigureAwait(false);
             }
+        }
 
-            if (streamIncrementToSend > 0)
+        private async Task ReplenishStreamReceiveWindowAsync(Http2ConnectionWriter writer, int streamIdentifier, int increment, bool flush, CancellationToken token, Http2StreamWriteGate gate = null)
+        {
+            if (writer == null) throw new ArgumentNullException(nameof(writer));
+            if (increment < 1) return;
+
+            int incrementToSend = 0;
+            int threshold = GetStreamWindowUpdateThreshold();
+
+            lock (_FlowControlLock)
+            {
+                if (!_PendingStreamReceiveWindowUpdates.TryGetValue(streamIdentifier, out int pending)) return;
+
+                pending = AddFlowControlWindow(pending, increment);
+                if (pending >= threshold || flush)
+                {
+                    incrementToSend = pending;
+                    if (_StreamReceiveWindows.ContainsKey(streamIdentifier))
+                    {
+                        _StreamReceiveWindows[streamIdentifier] = AddFlowControlWindow(_StreamReceiveWindows[streamIdentifier], incrementToSend);
+                    }
+
+                    pending = 0;
+                }
+
+                _PendingStreamReceiveWindowUpdates[streamIdentifier] = pending;
+            }
+
+            if (incrementToSend > 0)
             {
                 Http2WindowUpdateFrame streamUpdate = new Http2WindowUpdateFrame();
                 streamUpdate.StreamIdentifier = streamIdentifier;
-                streamUpdate.WindowSizeIncrement = streamIncrementToSend;
-                await writer.WriteFrameAsync(Http2FrameSerializer.CreateWindowUpdateFrame(streamUpdate), token).ConfigureAwait(false);
+                streamUpdate.WindowSizeIncrement = incrementToSend;
+                Http2RawFrame updateFrame = Http2FrameSerializer.CreateWindowUpdateFrame(streamUpdate);
+
+                if (gate == null)
+                {
+                    await writer.WriteFrameAsync(updateFrame, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    // The write gate commits under the writer lock, so an update can never follow this stream's RST_STREAM.
+                    try { await writer.WriteFramesAsync(new Http2RawFrame[] { updateFrame }, gate, null, token).ConfigureAwait(false); }
+                    catch (Http2WriteNotCommittedException) { }
+                }
             }
+        }
+
+        private int GetConnectionWindowUpdateThreshold()
+        {
+            // The connection receive window stays at the RFC 9113 default, so credit is returned once half is used.
+            return Http2Constants.DefaultInitialWindowSize / 2;
+        }
+
+        private int GetStreamWindowUpdateThreshold()
+        {
+            // Return stream credit once half of the advertised stream window is used, so small windows cannot stall.
+            return Math.Max(1, _Settings.Protocols.Http2.InitialWindowSize / 2);
         }
 
         private bool TryGetStreamStateMachine(int streamIdentifier, out Http2StreamStateMachine stateMachine)
@@ -1223,6 +1478,22 @@ namespace WatsonWebserver.Http2
             }
 
             pendingRequest?.ReleaseResources();
+        }
+
+        private void ReleasePendingRequests()
+        {
+            List<Http2PendingRequest> pendingRequests;
+
+            lock (_SessionLock)
+            {
+                pendingRequests = new List<Http2PendingRequest>(_PendingRequests.Values);
+                _PendingRequests.Clear();
+            }
+
+            for (int i = 0; i < pendingRequests.Count; i++)
+            {
+                pendingRequests[i].ReleaseResources();
+            }
         }
 
         private NameValueCollection ParseTrailerFields(byte[] headerBlockFragment)

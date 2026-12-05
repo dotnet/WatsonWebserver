@@ -26,7 +26,13 @@
         /// <summary>
         /// Current stream state.
         /// </summary>
-        public Http2StreamState State { get; private set; } = Http2StreamState.Idle;
+        public Http2StreamState State
+        {
+            get
+            {
+                lock (_Lock) return _State;
+            }
+        }
 
         /// <summary>
         /// Instantiate the state machine.
@@ -43,25 +49,28 @@
         /// <param name="endStream">True if END_STREAM is present.</param>
         public void ReceiveHeaders(bool endStream)
         {
-            if (State == Http2StreamState.Idle)
+            lock (_Lock)
             {
-                State = endStream ? Http2StreamState.HalfClosedRemote : Http2StreamState.Open;
-                return;
-            }
+                if (_State == Http2StreamState.Idle)
+                {
+                    _State = endStream ? Http2StreamState.HalfClosedRemote : Http2StreamState.Open;
+                    return;
+                }
 
-            if (State == Http2StreamState.Open)
-            {
-                if (endStream) State = Http2StreamState.HalfClosedRemote;
-                return;
-            }
+                if (_State == Http2StreamState.Open)
+                {
+                    if (endStream) _State = Http2StreamState.HalfClosedRemote;
+                    return;
+                }
 
-            if (State == Http2StreamState.HalfClosedLocal)
-            {
-                if (endStream) State = Http2StreamState.Closed;
-                return;
-            }
+                if (_State == Http2StreamState.HalfClosedLocal)
+                {
+                    if (endStream) _State = Http2StreamState.Closed;
+                    return;
+                }
 
-            throw new Http2StreamStateException(State, "Inbound HEADERS are not valid in the current stream state.");
+                throw new Http2StreamStateException(_State, "Inbound HEADERS are not valid in the current stream state.");
+            }
         }
 
         /// <summary>
@@ -70,25 +79,28 @@
         /// <param name="endStream">True if END_STREAM is present.</param>
         public void SendHeaders(bool endStream)
         {
-            if (State == Http2StreamState.Idle)
+            lock (_Lock)
             {
-                State = endStream ? Http2StreamState.HalfClosedLocal : Http2StreamState.Open;
-                return;
-            }
+                if (_State == Http2StreamState.Idle)
+                {
+                    _State = endStream ? Http2StreamState.HalfClosedLocal : Http2StreamState.Open;
+                    return;
+                }
 
-            if (State == Http2StreamState.Open)
-            {
-                if (endStream) State = Http2StreamState.HalfClosedLocal;
-                return;
-            }
+                if (_State == Http2StreamState.Open)
+                {
+                    if (endStream) _State = Http2StreamState.HalfClosedLocal;
+                    return;
+                }
 
-            if (State == Http2StreamState.HalfClosedRemote)
-            {
-                if (endStream) State = Http2StreamState.Closed;
-                return;
-            }
+                if (_State == Http2StreamState.HalfClosedRemote)
+                {
+                    if (endStream) _State = Http2StreamState.Closed;
+                    return;
+                }
 
-            throw new Http2StreamStateException(State, "Outbound HEADERS are not valid in the current stream state.");
+                throw new Http2StreamStateException(_State, "Outbound HEADERS are not valid in the current stream state.");
+            }
         }
 
         /// <summary>
@@ -97,19 +109,22 @@
         /// <param name="endStream">True if END_STREAM is present.</param>
         public void ReceiveData(bool endStream)
         {
-            if (State == Http2StreamState.Open)
+            lock (_Lock)
             {
-                if (endStream) State = Http2StreamState.HalfClosedRemote;
-                return;
-            }
+                if (_State == Http2StreamState.Open)
+                {
+                    if (endStream) _State = Http2StreamState.HalfClosedRemote;
+                    return;
+                }
 
-            if (State == Http2StreamState.HalfClosedLocal)
-            {
-                if (endStream) State = Http2StreamState.Closed;
-                return;
-            }
+                if (_State == Http2StreamState.HalfClosedLocal)
+                {
+                    if (endStream) _State = Http2StreamState.Closed;
+                    return;
+                }
 
-            throw new Http2StreamStateException(State, "Inbound DATA is not valid in the current stream state.");
+                throw new Http2StreamStateException(_State, "Inbound DATA is not valid in the current stream state.");
+            }
         }
 
         /// <summary>
@@ -118,19 +133,22 @@
         /// <param name="endStream">True if END_STREAM is present.</param>
         public void SendData(bool endStream)
         {
-            if (State == Http2StreamState.Open)
+            lock (_Lock)
             {
-                if (endStream) State = Http2StreamState.HalfClosedLocal;
-                return;
-            }
+                if (_State == Http2StreamState.Open)
+                {
+                    if (endStream) _State = Http2StreamState.HalfClosedLocal;
+                    return;
+                }
 
-            if (State == Http2StreamState.HalfClosedRemote)
-            {
-                if (endStream) State = Http2StreamState.Closed;
-                return;
-            }
+                if (_State == Http2StreamState.HalfClosedRemote)
+                {
+                    if (endStream) _State = Http2StreamState.Closed;
+                    return;
+                }
 
-            throw new Http2StreamStateException(State, "Outbound DATA is not valid in the current stream state.");
+                throw new Http2StreamStateException(_State, "Outbound DATA is not valid in the current stream state.");
+            }
         }
 
         /// <summary>
@@ -138,7 +156,10 @@
         /// </summary>
         public void ReceiveReset()
         {
-            State = Http2StreamState.Closed;
+            lock (_Lock)
+            {
+                _State = Http2StreamState.Closed;
+            }
         }
 
         /// <summary>
@@ -146,7 +167,10 @@
         /// </summary>
         public void SendReset()
         {
-            State = Http2StreamState.Closed;
+            lock (_Lock)
+            {
+                _State = Http2StreamState.Closed;
+            }
         }
 
         /// <summary>
@@ -154,8 +178,11 @@
         /// </summary>
         public void ReserveLocal()
         {
-            if (State != Http2StreamState.Idle) throw new Http2StreamStateException(State, "Local reservation is only valid from the idle state.");
-            State = Http2StreamState.ReservedLocal;
+            lock (_Lock)
+            {
+                if (_State != Http2StreamState.Idle) throw new Http2StreamStateException(_State, "Local reservation is only valid from the idle state.");
+                _State = Http2StreamState.ReservedLocal;
+            }
         }
 
         /// <summary>
@@ -163,10 +190,15 @@
         /// </summary>
         public void ReserveRemote()
         {
-            if (State != Http2StreamState.Idle) throw new Http2StreamStateException(State, "Remote reservation is only valid from the idle state.");
-            State = Http2StreamState.ReservedRemote;
+            lock (_Lock)
+            {
+                if (_State != Http2StreamState.Idle) throw new Http2StreamStateException(_State, "Remote reservation is only valid from the idle state.");
+                _State = Http2StreamState.ReservedRemote;
+            }
         }
 
         private int _StreamIdentifier = 1;
+        private Http2StreamState _State = Http2StreamState.Idle;
+        private readonly object _Lock = new object();
     }
 }

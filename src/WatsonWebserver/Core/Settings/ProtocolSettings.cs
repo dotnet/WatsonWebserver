@@ -30,6 +30,21 @@ namespace WatsonWebserver.Core.Settings
         public bool EnableHttp2Cleartext { get; set; } = false;
 
         /// <summary>
+        /// Dispatch HTTP/2 and HTTP/3 requests to their handlers as soon as the request header section arrives,
+        /// instead of after the client has sent the entire request body.  Default is false.
+        /// When enabled, <c>Request.Data</c> is a forward-only stream that yields body bytes as they arrive, and
+        /// <c>Request.ReadChunk</c> returns them in pieces, so a handler can respond while the client is still sending
+        /// (for example gRPC client and bidirectional streaming) and can process uploads without buffering them.
+        /// HTTP/2 stream flow-control credit is returned to the client only as the handler reads the body, and HTTP/3
+        /// relies on QUIC flow control in the same way, so a slow handler slows the client instead of using memory.
+        /// <c>Request.ContentLength</c> is the declared content-length, or 0 when none was sent.  Request trailers are
+        /// available in <c>Request.Trailers</c> after the body has been read to its end.  If a handler completes its
+        /// response before reading the whole body, Watson asks the client to stop sending (RST_STREAM with NO_ERROR
+        /// for HTTP/2, STOP_SENDING with H3_NO_ERROR for HTTP/3).  HTTP/1.1 requests are not affected.
+        /// </summary>
+        public bool StreamRequestBodies { get; set; } = false;
+
+        /// <summary>
         /// Maximum concurrent streams per connection.
         /// </summary>
         public int MaxConcurrentStreams

@@ -47,7 +47,7 @@
                     continue;
                 }
 
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Unsupported QPACK representation was received.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "Unsupported QPACK representation was received.");
             }
 
             return headers;
@@ -98,19 +98,32 @@
             int requiredInsertCount = DecodeInteger(payload, ref offset, 8);
             if (requiredInsertCount != 0)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Dynamic-table QPACK references are not supported by the current transport.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "Dynamic-table QPACK references are not supported by the current transport.");
             }
 
             if (offset >= payload.Length)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "QPACK header-block prefix is truncated.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK header-block prefix is truncated.");
             }
 
             bool deltaBaseNegative = (payload[offset] & 0x80) == 0x80;
             int deltaBase = DecodeInteger(payload, ref offset, 7);
             if (deltaBaseNegative || deltaBase != 0)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Non-zero QPACK delta-base values are not supported by the current transport.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "Non-zero QPACK delta-base values are not supported by the current transport.");
+            }
+        }
+
+        private static Http3HeaderField GetStaticEntry(int index)
+        {
+            try
+            {
+                return QpackStaticTable.GetByIndex(index);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                // RFC 9204 section 3.1: a reference to a nonexistent static table entry is a decompression failure.
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK static table index " + index + " does not exist.");
             }
         }
 
@@ -119,11 +132,11 @@
             bool isStaticReference = (payload[offset] & 0x40) == 0x40;
             if (!isStaticReference)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Dynamic-table QPACK indexed fields are not supported by the current transport.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "Dynamic-table QPACK indexed fields are not supported by the current transport.");
             }
 
             int index = DecodeInteger(payload, ref offset, 6);
-            return QpackStaticTable.GetByIndex(index);
+            return GetStaticEntry(index);
         }
 
         private static Http3HeaderField DecodeLiteralFieldLineWithNameReference(byte[] payload, ref int offset)
@@ -131,11 +144,11 @@
             bool isStaticReference = (payload[offset] & 0x10) == 0x10;
             if (!isStaticReference)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Dynamic-table QPACK name references are not supported by the current transport.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "Dynamic-table QPACK name references are not supported by the current transport.");
             }
 
             int index = DecodeInteger(payload, ref offset, 4);
-            Http3HeaderField referencedHeader = QpackStaticTable.GetByIndex(index);
+            Http3HeaderField referencedHeader = GetStaticEntry(index);
             string value = DecodeString(payload, ref offset);
 
             Http3HeaderField decoded = new Http3HeaderField();
@@ -146,13 +159,8 @@
 
         private static Http3HeaderField DecodeLiteralFieldLineWithLiteralName(byte[] payload, ref int offset)
         {
-            int marker = payload[offset];
-            bool neverIndexed = (marker & 0x10) == 0x10;
-            if (neverIndexed)
-            {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Unsupported QPACK never-indexed literal field was received.");
-            }
-
+            // The N bit (0x10) only tells intermediaries not to add the field to a dynamic table (RFC 9204 section 4.5.6);
+            // it does not change how the field is decoded.
             string name = DecodeString(payload, ref offset, 3);
             string value = DecodeString(payload, ref offset);
 
@@ -189,13 +197,13 @@
         private static string DecodeString(byte[] payload, ref int offset, int prefixBits)
         {
             if (payload == null) throw new ArgumentNullException(nameof(payload));
-            if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.MessageError, "QPACK string length is truncated.");
+            if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK string length is truncated.");
 
             bool huffmanEncoded = (payload[offset] & 0x80) == 0x80;
             int length = DecodeInteger(payload, ref offset, prefixBits);
             if (length < 0 || (offset + length) > payload.Length)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "QPACK string payload is truncated.");
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK string payload is truncated.");
             }
 
             byte[] stringPayload = new byte[length];
@@ -208,7 +216,7 @@
             }
             catch (InvalidOperationException e)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, e.Message);
+                throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, e.Message);
             }
         }
 
@@ -234,7 +242,7 @@
         private static int DecodeInteger(byte[] payload, ref int offset, int prefixBits)
         {
             if (payload == null) throw new ArgumentNullException(nameof(payload));
-            if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.MessageError, "QPACK integer is truncated.");
+            if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK integer is truncated.");
 
             int prefixMask = (1 << prefixBits) - 1;
             int value = payload[offset] & prefixMask;
@@ -245,7 +253,7 @@
             int multiplier = 0;
             while (true)
             {
-                if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.MessageError, "QPACK integer continuation is truncated.");
+                if (offset >= payload.Length) throw new Http3ProtocolException(Http3ErrorCode.QpackDecompressionFailed, "QPACK integer continuation is truncated.");
 
                 byte nextByte = payload[offset++];
                 value += (nextByte & 0x7F) << multiplier;

@@ -312,6 +312,21 @@ Important:
 - the repo intentionally handles graceful degradation when QUIC is unavailable
 - Alt-Svc integration is explicit
 
+### Response framing and fields (all protocols)
+
+- `Core/HttpResponseFraming.cs` decides when content, `Content-Length`, and `Transfer-Encoding` may be sent (1xx/204/304/HEAD carry no content; streamed responses never declare `content-length`). Use it from every transport rather than re-deriving the rules
+- `Core/HttpFieldValidator.cs` validates field names and values; `HttpResponseBase.EnsureValidFields` removes invalid response fields and throws before anything is written
+- Default response headers are only the four CORS headers; do not add request-only headers or caching policy to `DefaultHeaders`
+- Every raw HTTP/2 test reader asserts `content-length` equals the DATA total (`Http2SharedTestUtilities.AssertContentLengthMatchesData`); keep new readers doing the same
+
+### Streaming request bodies
+
+- `Settings.Protocols.StreamRequestBodies` (off by default) dispatches HTTP/2 and HTTP/3 requests at HEADERS time with a forward-only `Request.Data`
+- HTTP/2: `Http2RequestBodyStream`, filled by the connection read loop; connection credit is returned on receipt, stream credit on consumption (`OnStreamingBodyConsumed`)
+- HTTP/3: `Http3RequestStreamReader` parses request-stream frames incrementally for both modes; `Http3RequestBodyStream` reads from it on demand
+- `RequestBodyReader` implements `ReadChunk()`/`ReadBodyAsync()` over both buffered and streaming bodies
+- HTTP/3 malformed requests are stream errors (`H3_MESSAGE_ERROR`); QPACK failures are connection errors (`QPACK_DECOMPRESSION_FAILED`)
+
 ## Native AOT and trimming
 
 `Watson` and `Watson.Clients` are `IsAotCompatible` on `net8.0` and `net10.0` and build with
@@ -399,6 +414,7 @@ analyzers over the app and both packages with warnings as errors.
 - `src/Test.Shared/SharedApiRouteTests.cs`
 - `src/Test.Shared/LegacyCoverageSuite.cs`
 - `src/Test.Shared/SharedAotSerializationTests.cs`
+- `src/Test.Shared/SharedProtocolComplianceTests.cs`
 - `src/Test.Aot/Program.cs`
 - `src/Test.Benchmark/`
 

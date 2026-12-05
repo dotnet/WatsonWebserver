@@ -94,6 +94,11 @@ namespace Test.Shared
 
                 suites.Add(NamedSuite("Http2Resilience", "HTTP/2 Resilience", SharedHttp2ResilienceTests.GetTests()));
 
+                suites.Add(NamedSuite(
+                    "ProtocolCompliance",
+                    "Protocol Compliance",
+                    SharedProtocolComplianceTests.GetTests()));
+
                 suites.AddRange(UrlMatching.UrlMatcherSuites.All);
 
                 suites.Add(ApiRoutesSuite());

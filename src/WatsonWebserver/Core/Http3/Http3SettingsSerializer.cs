@@ -21,7 +21,13 @@
             using (MemoryStream memoryStream = new MemoryStream())
             {
                 WriteSetting(memoryStream, Http3SettingIdentifier.QpackMaxTableCapacity, settings.QpackMaxTableCapacity);
-                WriteSetting(memoryStream, Http3SettingIdentifier.MaxFieldSectionSize, settings.MaxFieldSectionSize);
+                // SETTINGS_MAX_FIELD_SECTION_SIZE has no limit when absent (RFC 9114 section 7.2.4.1).  Zero means
+                // "no limit configured" here, so it is omitted rather than advertising a zero-byte limit.
+                if (settings.MaxFieldSectionSize > 0)
+                {
+                    WriteSetting(memoryStream, Http3SettingIdentifier.MaxFieldSectionSize, settings.MaxFieldSectionSize);
+                }
+
                 WriteSetting(memoryStream, Http3SettingIdentifier.QpackBlockedStreams, settings.QpackBlockedStreams);
                 WriteSetting(memoryStream, Http3SettingIdentifier.H3Datagram, settings.EnableDatagram ? 1 : 0);
                 return memoryStream.ToArray();

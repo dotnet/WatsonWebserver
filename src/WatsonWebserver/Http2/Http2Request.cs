@@ -100,7 +100,8 @@ namespace WatsonWebserver.Http2
             HttpHeaderField[] headers,
             NameValueCollection trailers,
             Stream bodyStream,
-            long bodyLength)
+            long bodyLength,
+            bool streamingBody = false)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -145,11 +146,14 @@ namespace WatsonWebserver.Http2
             _Data = bodyStream;
             OwnsDataStream = true;
 
+            // A streaming body is still arriving; the connection session validates it against content-length.
+            if (streamingBody) return;
+
             string contentLengthHeader = HttpHeaderField.GetValue(_HeaderFields, WebserverConstants.HeaderContentLength);
             if (!String.IsNullOrEmpty(contentLengthHeader))
             {
                 long declaredContentLength;
-                if (!Int64.TryParse(contentLengthHeader, out declaredContentLength))
+                if (!HttpFieldValidator.TryParseContentLength(contentLengthHeader, out declaredContentLength))
                 {
                     throw new Http2ProtocolException(Http2ErrorCode.ProtocolError, "HTTP/2 Content-Length must be a non-negative integer.");
                 }
@@ -173,14 +177,34 @@ namespace WatsonWebserver.Http2
         #region Public-Methods
 
         /// <summary>
-        /// Read a chunk from the request body. Not supported for HTTP/2 requests.
+        /// Read the next piece of the request body.
+        /// HTTP/2 has no chunked transfer coding; each chunk returned here is simply the next block of body bytes.
+        /// The chunk that ends the body has <see cref="Chunk.IsFinal"/> set, and may be empty.
+        /// When <c>Settings.Protocols.StreamRequestBodies</c> is enabled, chunks are returned as the client sends them.
         /// </summary>
         /// <param name="token">Cancellation token.</param>
-        /// <returns>Never returns; always throws.</returns>
-        /// <exception cref="InvalidOperationException">Always thrown. HTTP/2 does not expose HTTP/1.1 chunked transfer-encoding semantics.</exception>
+        /// <returns>Chunk.</returns>
         public override Task<Chunk> ReadChunk(CancellationToken token = default)
         {
-            throw new InvalidOperationException("HTTP/2 requests do not expose HTTP/1.1 chunked transfer-encoding semantics.");
+            return RequestBodyReader.ReadChunkAsync(_Data, token);
+        }
+
+        /// <summary>
+        /// Asynchronously read the entire request body.
+        /// After calling this method, DataAsBytes and DataAsString return cached data with zero blocking.
+        /// </summary>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The request body as a byte array.</returns>
+        public override async Task<byte[]> ReadBodyAsync(CancellationToken token = default)
+        {
+            if (_DataAsBytes != null) return _DataAsBytes;
+            if (_Data == null || _Data == Stream.Null || _Data.CanSeek)
+            {
+                return DataAsBytes;
+            }
+
+            _DataAsBytes = await RequestBodyReader.ReadToEndAsync(_Data, token).ConfigureAwait(false);
+            return _DataAsBytes;
         }
 
         /// <summary>

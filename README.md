@@ -2,7 +2,7 @@
 
 # Watson Webserver
 
-Watson 7 is a simple, fast, async C# web server for building REST APIs and HTTP services with a unified programming model across HTTP/1.1, HTTP/2, and HTTP/3.
+Watson is a simple, fast, async C# web server for building REST APIs and HTTP services with a unified programming model across HTTP/1.1, HTTP/2, and HTTP/3.
 
 | Package | NuGet Version | Downloads |
 |---|---|---|
@@ -13,25 +13,19 @@ Watson 7 is a simple, fast, async C# web server for building REST APIs and HTTP 
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
-## What Is New In 7.0
+## What's New In v8.0.0
 
-Watson 7 is a major consumer-facing release:
+Watson 8.0.0 is a protocol-compliance release. It is a major version because the default response headers changed; see [Upgrading to 8.0.0](CHANGELOG.md#upgrading-to-800).
 
-- FastAPI-like REST experience through [SwiftStack](https://github.com/jchristn/swiftstack) integration, providing a native first-class API route experience with automatic JSON serialization, typed parameter access, middleware, structured authentication, request timeouts, and health checks
-- Substantial performance improvements through hot-path optimization and removal of dependency on `http.sys`
-- Native protocol selection through `WebserverSettings.Protocols`; HTTP/1.1, HTTP/2, and HTTP/3 support
-- Native HTTP/1.1 WebSocket support including hybrid REST/WebSocket routes
-- Runtime validation for unsupported protocol combinations
-- HTTP/3 runtime normalization when QUIC is unavailable
-- Alt-Svc support for advertising HTTP/3 endpoints
-- Shared request and response semantics across protocols
-- Built-in OpenAPI document generation (3.0, 3.1, or 3.2, selectable; 3.0 by default) and Swagger UI
-- Standardized OpenTelemetry-shaped metrics and traces (added in 7.1) that any collector subscribes to by name; see [Observability and Telemetry](#observability-and-telemetry)
-- Expanded automated coverage through `Test.Automated` and `Test.XUnit`
+- **HTTP/2 chunked responses are fixed.** A response written with `SendChunk()` no longer declares the first chunk's size as `content-length`. Strict clients (curl/nghttp2, Go, Envoy, gRPC, browsers) rejected those responses with `PROTOCOL_ERROR` because the DATA frames carried more bytes than declared. Streamed responses now omit `content-length`, as RFC 9113 section 8.1.1 requires
+- **Request body streaming for HTTP/2 and HTTP/3** (opt-in). Set `Settings.Protocols.StreamRequestBodies = true` and the handler runs as soon as the request headers arrive, reading the body with `ReadChunk()` or `ctx.Request.Data` while the client is still sending. Flow-control credit is returned as the handler reads, so a slow handler slows the client instead of buffering the body in memory. This enables gRPC-style duplex streaming; see [Streaming request bodies](#streaming-request-bodies-http2-and-http3)
+- **Smaller default response headers.** `Settings.Headers.DefaultHeaders` now holds only the four CORS headers. Watson no longer sends the request-only `Accept`, `Accept-Language`, `Accept-Charset`, and `Host` headers or `Cache-Control: no-cache` on every response. Add any you rely on back to `DefaultHeaders`
+- **Bodiless responses are framed correctly on every protocol.** 1xx, 204, and 304 responses, and responses to HEAD, never carry content. 204 responses no longer send `Content-Length`, and HTTP/1.1 never sends `Content-Length` together with `Transfer-Encoding`
+- **Response header values are validated.** A header value containing CR, LF, or NUL is never sent: Watson removes it and fails the send, which prevents response splitting. Invalid `DefaultHeaders` fail settings validation at startup
+- **HTTP/3 compliance.** Malformed requests reset only their own stream (H3_MESSAGE_ERROR) instead of closing the connection. QPACK never-indexed literals, which clients use for `authorization` and `cookie`, are accepted. QPACK decoding failures close the connection with QPACK_DECOMPRESSION_FAILED. Truncated frames and control frames on request streams are rejected. Request bodies are read incrementally instead of whole. `SETTINGS_MAX_FIELD_SECTION_SIZE` is no longer advertised as 0. `ReadChunk()` now works on HTTP/2 and HTTP/3
+- **Resource and flow-control hardening.** A declared HTTP/2 `content-length` no longer pre-allocates up to 2 GB. Streamed HTTP/2 and HTTP/3 responses are no longer retained in memory. HTTP/2 window updates no longer stall with very small or very large configured windows. HTTP/2 and HTTP/3 request `content-length` values must be plain digits
 
-Patch 7.3.2 fixes HTTP/2 interoperability with Firefox: PRIORITY and extension frames are ignored, cancelling a stream preserves sibling requests, and large responses progress with default flow-control windows. A late write to a reset stream throws `OperationCanceledException` and raises `Events.RequestAborted`; it does not invoke the exception callbacks. Known normal/client-reset stream closures retain STREAM_CLOSED errors, while in-flight frames after server resets receive safe connection-level processing. See [HTTP/2 resilience testing](TESTING_HTTP2_HTTP3.md#http2-resilience-regressions).
-
-The patch also tightens HTTP/2 frame-size, SETTINGS, stream-state, flow-control, and HPACK validation. SETTINGS changes update existing stream windows, and GOAWAY drains existing requests while continuing to process control frames.
+Watson's feature set: a FastAPI-like API route experience (typed parameters, automatic JSON serialization, middleware, structured authentication, timeouts, and health checks); HTTP/1.1, HTTP/2, and HTTP/3 on Watson-owned transports with no `http.sys` dependency; native HTTP/1.1 WebSockets; Alt-Svc; OpenAPI 3.0, 3.1, and 3.2 with Swagger UI; [OpenTelemetry-shaped metrics and traces](#observability-and-telemetry); and native AOT support ([AOT.md](AOT.md)).
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -608,6 +602,7 @@ Important areas for consumers:
   - `EnableHttp2`
   - `EnableHttp3`
   - `EnableHttp2Cleartext`
+  - `StreamRequestBodies`
   - `IdleTimeoutMs`
   - `MaxConcurrentStreams`
   - `Http2`
@@ -634,7 +629,7 @@ Important areas for consumers:
   - `MutuallyAuthenticate`
   - `AcceptInvalidAcertificates`
 - `Headers`
-  - `DefaultHeaders`
+  - `DefaultHeaders` (default: the four `Access-Control-*` CORS headers only)
   - `IncludeContentLength`
 - `AccessControl`
 - `Debug`
@@ -656,10 +651,10 @@ settings.Protocols.Http3.EnableDatagram = false;
 
 ## Request Consumption
 
-The most important 7.0 consumption rule is this:
+The most important consumption rule is this:
 
 - For protocol-agnostic body handling, use `DataAsBytes`, `DataAsString`, or `ReadBodyAsync()`
-- Only use `ReadChunk()` when you are explicitly handling HTTP/1.1 chunked transfer-encoding
+- Use `ReadChunk()` to process a body piece by piece: HTTP/1.1 chunked transfer-encoding, or HTTP/2 and HTTP/3 bodies (especially with `StreamRequestBodies` enabled)
 
 ### Recommended protocol-agnostic body read
 
@@ -709,7 +704,7 @@ private static async Task UploadData(HttpContextBase ctx)
     while (!finalChunk)
     {
         Chunk chunk = await ctx.Request.ReadChunk(ctx.Token);
-        finalChunk = chunk.IsFinalChunk;
+        finalChunk = chunk.IsFinal;
 
         if (chunk.Data != null && chunk.Data.Length > 0)
         {
@@ -721,7 +716,45 @@ private static async Task UploadData(HttpContextBase ctx)
 }
 ```
 
-`ReadChunk()` is not available for HTTP/2 or HTTP/3 requests and throws if used there.
+On HTTP/2 and HTTP/3, which have no chunked transfer coding, `ReadChunk()` returns the next block of body bytes; the chunk that ends the body has `IsFinal` set and may be empty.
+
+### Streaming request bodies (HTTP/2 and HTTP/3)
+
+By default, HTTP/2 and HTTP/3 buffer the whole request body before the handler runs. Set `Settings.Protocols.StreamRequestBodies = true` to run the handler as soon as the request headers arrive and read the body while the client sends it. This is what long-lived and bidirectional streams such as gRPC need.
+
+```csharp
+settings.Protocols.EnableHttp2 = true;
+settings.Protocols.StreamRequestBodies = true;
+
+server.Routes.PostAuthentication.Static.Add(HttpMethod.POST, "/echo", async (ctx) =>
+{
+    ctx.Response.StatusCode = 200;
+    ctx.Response.ContentType = "application/octet-stream";
+    ctx.Response.ChunkedTransfer = true;
+
+    while (true)
+    {
+        Chunk chunk = await ctx.Request.ReadChunk(ctx.Token);
+        if (chunk.Data != null && chunk.Data.Length > 0)
+            await ctx.Response.SendChunk(chunk.Data, false, ctx.Token);
+
+        if (chunk.IsFinal) break;
+    }
+
+    await ctx.Response.SendChunk(Array.Empty<byte>(), true, ctx.Token);
+});
+```
+
+With streaming enabled:
+
+- `ctx.Request.Data` is a forward-only stream; `ReadChunk()`, `ReadBodyAsync()`, `DataAsBytes`, and `DataAsString` all read from it
+- `ContentLength` is the declared `content-length`, or 0 when the client did not declare one
+- Request trailers are available in `ctx.Request.Trailers` after the body has been read to the end
+- Unread data counts against the HTTP/2 stream window (or QUIC flow control for HTTP/3), so a slow reader slows the client rather than growing server memory
+- A body that does not match its `content-length`, exceeds `IO.MaxRequestBodySize`, or is reset by the client makes the pending read throw `IOException` (or cancels the request)
+- If the handler completes its response before reading the whole body, Watson tells the client to stop sending (`RST_STREAM(NO_ERROR)` on HTTP/2, `STOP_SENDING(H3_NO_ERROR)` on HTTP/3), as RFC 9113 section 8.1 and RFC 9114 section 4.1 allow
+
+HTTP/1.1 is unaffected by this setting.
 
 ## Response Patterns
 
@@ -1139,21 +1172,7 @@ Route code doesn't change. Under AOT, return named types rather than anonymous t
 
 ## Hostname Handling
 
-`WebserverSettings.UseMachineHostname` controls the host value Watson uses when composing response host metadata.
-
-- When `Hostname` is `*` or `+`, Watson forces `UseMachineHostname = true`
-- For named hosts and concrete addresses, it is disabled by default
-- You can opt in manually by setting `UseMachineHostname = true`
-
-Example:
-
-```csharp
-WebserverSettings settings = new WebserverSettings("localhost", 9000);
-settings.UseMachineHostname = true;
-
-Webserver server = new Webserver(settings, DefaultRoute);
-server.Start();
-```
+`WebserverSettings.UseMachineHostname` is retained for compatibility. Since 8.0.0, Watson no longer sends a `Host` response header, so this setting does not change responses. When `Hostname` is `*` or `+`, it reads as `true`.
 
 ## Accessing From Outside Localhost
 

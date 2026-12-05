@@ -53,6 +53,10 @@ If you want to inspect the websocket case names first, refer to:
 
 `MatcherDisposal` (`src/Test.Shared/SharedMatcherDisposalTests.cs`) covers IP matcher ownership: replacing `DenyList`, `PermitList`, `TrustedProxies`, `AccessControl`, and `Telemetry` disposes the replaced instance, reassigning the same instance or one still held by the other list does not, and disposing `AccessControlManager`, `TelemetrySettings`, `WebserverSettings`, or `Webserver` disposes the matchers they hold. It also covers the `IpMatcher` cache behavior Watson relies on (subnet matches are cached, `Remove` clears the cache, a disposed matcher still matches without caching) and end-to-end access-control denials (`403` with and without a configured 403 page, and a client denied after its permit entry is removed).
 
+### Protocol compliance coverage
+
+`ProtocolCompliance` (`src/Test.Shared/SharedProtocolComplianceTests.cs`) covers response framing (chunked, trailers, 204, 304, HEAD), response header validation, default headers, HTTP/2 and HTTP/3 streaming request bodies (`Settings.Protocols.StreamRequestBodies`), HTTP/3 stream and connection errors, and curl interoperability. The HTTP/3 cases need QUIC (Linux with `libmsquic`, or Windows) and return early elsewhere, and the curl cases are skipped when curl is not installed. See [TESTING_HTTP2_HTTP3.md](TESTING_HTTP2_HTTP3.md#protocol-compliance-800).
+
 ### Routing and UrlMatcher coverage
 
 Parameter and WebSocket route matching is provided by the `UrlMatcher` package. Two groups of suites in `Test.Shared` cover it, and all three runners execute them:

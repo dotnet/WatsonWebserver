@@ -8,7 +8,8 @@
     public class Http3Settings
     {
         /// <summary>
-        /// Maximum field section size.
+        /// Maximum field section size, advertised as SETTINGS_MAX_FIELD_SECTION_SIZE.
+        /// Zero (the default) means no limit, and the setting is not advertised.
         /// </summary>
         public long MaxFieldSectionSize
         {

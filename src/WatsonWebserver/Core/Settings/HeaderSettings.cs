@@ -13,7 +13,11 @@ namespace WatsonWebserver.Core.Settings
         public bool IncludeContentLength { get; set; } = true;
 
         /// <summary>
-        /// Headers to add to each request.
+        /// Headers added to every response unless the response already sets them.
+        /// Defaults to the permissive CORS headers (Access-Control-Allow-Origin, Access-Control-Allow-Methods,
+        /// Access-Control-Allow-Headers, and Access-Control-Expose-Headers).
+        /// Set to an empty dictionary to send no default headers.  Setting null restores the defaults.
+        /// Connection-specific headers (for example Connection and Transfer-Encoding) are not sent over HTTP/2 or HTTP/3.
         /// </summary>
         public Dictionary<string, string> DefaultHeaders
         {
@@ -44,13 +48,7 @@ namespace WatsonWebserver.Core.Settings
                 { WebserverConstants.HeaderAccessControlAllowOrigin, "*" },
                 { WebserverConstants.HeaderAccessControlAllowMethods, "OPTIONS, HEAD, GET, PUT, POST, DELETE, PATCH" },
                 { WebserverConstants.HeaderAccessControlAllowHeaders, "*" },
-                { WebserverConstants.HeaderAccessControlExposeHeaders, "" },
-                { WebserverConstants.HeaderAccept, "*/*" },
-                { WebserverConstants.HeaderAcceptLanguage, "en-US, en" },
-                { WebserverConstants.HeaderAcceptCharset, "ISO-8859-1, utf-8" },
-                { WebserverConstants.HeaderCacheControl, "no-cache" },
-                { WebserverConstants.HeaderConnection, "close" },
-                { WebserverConstants.HeaderHost, "localhost:8000" }
+                { WebserverConstants.HeaderAccessControlExposeHeaders, "" }
             };
         }
     }

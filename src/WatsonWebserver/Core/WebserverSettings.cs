@@ -232,6 +232,8 @@
 
         /// <summary>
         /// When true, the machine's hostname will be used instead of the value specified in Hostname.
+        /// Retained for compatibility.  Watson no longer sends a Host response header, so this setting
+        /// does not change the responses Watson sends.
         /// </summary>
         public bool UseMachineHostname
         {

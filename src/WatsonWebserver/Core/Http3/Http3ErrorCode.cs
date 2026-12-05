@@ -68,6 +68,10 @@
         /// <summary>
         /// Version fallback.
         /// </summary>
-        VersionFallback = 0x110
+        VersionFallback = 0x110,
+        /// <summary>
+        /// QPACK decompression failed (RFC 9204 section 6).  Always a connection error.
+        /// </summary>
+        QpackDecompressionFailed = 0x200
     }
 }

@@ -271,16 +271,41 @@ namespace WatsonWebserver.Http3
         {
             Http3Context context = null;
             CancellationTokenSource requestTokenSource = null;
+            Http3RequestBodyStream streamingBody = null;
 
             try
             {
-                Http3MessageBody message = await Http3MessageSerializer.ReadMessageAsync(stream, token).ConfigureAwait(false);
+                Http3RequestStreamReader reader = new Http3RequestStreamReader(stream, GetMaxHeaderBlockSize());
+                byte[] headerBlock = await reader.ReadHeaderBlockAsync(token).ConfigureAwait(false);
                 if (TryGetDebugLogPath(out string debugLogPath))
                 {
-                    DebugLog(debugLogPath, "request-header-block=" + Convert.ToHexString(message.Headers.HeaderBlock));
+                    DebugLog(debugLogPath, "request-header-block=" + Convert.ToHexString(headerBlock));
                 }
 
-                Http3Request request = BuildRequest(message);
+                Http3Request request;
+                if (_Settings.Protocols.StreamRequestBodies)
+                {
+                    NameValueCollection trailers = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
+                    Http3RequestHead head = ParseRequestHead(headerBlock);
+                    streamingBody = new Http3RequestBodyStream(
+                        reader,
+                        head.ExpectedContentLength,
+                        _Settings.IO.MaxRequestBodySize,
+                        trailers,
+                        ParseTrailers,
+                        exception => HandleRequestStreamErrorAsync(stream, exception));
+                    request = BuildRequest(head, trailers, streamingBody, head.ExpectedContentLength ?? 0, true);
+                }
+                else
+                {
+                    Http3RequestHead head = ParseRequestHead(headerBlock);
+                    MemoryStream body = await ReadBufferedBodyAsync(reader, token).ConfigureAwait(false);
+                    NameValueCollection trailers = reader.TrailerBlock != null
+                        ? ParseTrailers(reader.TrailerBlock)
+                        : new NameValueCollection(StringComparer.OrdinalIgnoreCase);
+                    request = BuildRequest(head, trailers, body != null ? (Stream)body : Stream.Null, body != null ? body.Length : 0, false);
+                }
+
                 Http3Response response = new Http3Response(request, _Settings, stream);
                 context = new Http3Context(_Settings, request, response, BuildConnectionMetadata, BuildStreamMetadata);
                 requestTokenSource = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -297,6 +322,14 @@ namespace WatsonWebserver.Http3
                     requestTokenSource.Cancel();
                     await disconnectMonitor.ConfigureAwait(false);
                 }
+
+                if (streamingBody != null && !streamingBody.ReceiveCompleted && context.Response.ResponseCompleted)
+                {
+                    // RFC 9114 section 4.1: the response is complete but the client is still sending the request.
+                    // Abort reading with H3_NO_ERROR to ask it to stop without signaling an error.
+                    try { stream.Abort(QuicAbortDirection.Read, (long)Http3ErrorCode.NoError); }
+                    catch (Exception) { }
+                }
             }
             catch (Http3ProtocolException e)
             {
@@ -305,7 +338,7 @@ namespace WatsonWebserver.Http3
                     DebugLog(debugLogPath, "protocol-exception=" + e.ErrorCode.ToString() + " message=" + e.Message);
                 }
 
-                await CloseConnectionAsync(e.ErrorCode, e.Message).ConfigureAwait(false);
+                await HandleRequestStreamErrorAsync(stream, e).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -348,11 +381,65 @@ namespace WatsonWebserver.Http3
             }
         }
 
-        private Http3Request BuildRequest(Http3MessageBody message)
+        private async Task<MemoryStream> ReadBufferedBodyAsync(Http3RequestStreamReader reader, CancellationToken token)
         {
-            if (message == null) throw new ArgumentNullException(nameof(message));
+            MemoryStream body = null;
+            byte[] buffer = new byte[RequestBodyReader.ChunkSize];
 
-            List<Http3HeaderField> headers = Http3HeaderCodec.Decode(message.Headers.HeaderBlock);
+            while (true)
+            {
+                int bytesRead = await reader.ReadBodyAsync(buffer, token).ConfigureAwait(false);
+                if (bytesRead < 1) break;
+
+                if (_Settings.IO.MaxRequestBodySize > 0 && reader.BodyBytesRead > _Settings.IO.MaxRequestBodySize)
+                {
+                    body?.Dispose();
+                    // Matches HTTP/2 buffered mode, where an oversized body is a connection error (RFC 9114 section 10.5).
+                    throw new Http3ProtocolException(Http3ErrorCode.ExcessiveLoad, "Request body size " + reader.BodyBytesRead + " exceeds maximum allowed size " + _Settings.IO.MaxRequestBodySize + ".");
+                }
+
+                if (body == null) body = new MemoryStream();
+                body.Write(buffer, 0, bytesRead);
+            }
+
+            if (body != null) body.Position = 0;
+            return body;
+        }
+
+        private async Task HandleRequestStreamErrorAsync(QuicStream stream, Http3ProtocolException exception)
+        {
+            if (IsStreamError(exception.ErrorCode))
+            {
+                // RFC 9114 section 8: a malformed or rejected request is a stream error; other requests continue.
+                try { stream.Abort(QuicAbortDirection.Both, (long)exception.ErrorCode); }
+                catch (Exception) { }
+                return;
+            }
+
+            await CloseConnectionAsync(exception.ErrorCode, exception.Message).ConfigureAwait(false);
+        }
+
+        private static bool IsStreamError(Http3ErrorCode errorCode)
+        {
+            return errorCode == Http3ErrorCode.MessageError
+                || errorCode == Http3ErrorCode.RequestIncomplete
+                || errorCode == Http3ErrorCode.RequestCancelled
+                || errorCode == Http3ErrorCode.RequestRejected;
+        }
+
+        private int GetMaxHeaderBlockSize()
+        {
+            long limit = _Settings.Protocols.Http3.MaxFieldSectionSize;
+            if (limit < 1) limit = _Settings.IO.MaxIncomingHeadersSize;
+            if (limit < 1) limit = 65536;
+            return (int)Math.Min(limit, 16 * 1024 * 1024);
+        }
+
+        private Http3RequestHead ParseRequestHead(byte[] headerBlock)
+        {
+            if (headerBlock == null) throw new ArgumentNullException(nameof(headerBlock));
+
+            List<Http3HeaderField> headers = Http3HeaderCodec.Decode(headerBlock);
             List<HttpHeaderField> regularHeaders = new List<HttpHeaderField>();
             string methodRaw = null;
             string path = null;
@@ -433,34 +520,61 @@ namespace WatsonWebserver.Http3
                 throw new Http3ProtocolException(Http3ErrorCode.MessageError, "HTTP/3 :path must be absolute or '*'.");
             }
 
-            long bodyLength = message.BodyOrNull != null ? message.BodyOrNull.Length : 0;
-            if (_Settings.IO.MaxRequestBodySize > 0 && bodyLength > _Settings.IO.MaxRequestBodySize)
+            Http3RequestHead head = new Http3RequestHead();
+            head.MethodRaw = methodRaw;
+            head.Path = path;
+            head.Scheme = scheme;
+            head.Authority = authority;
+            head.Headers = regularHeaders.ToArray();
+            head.ExpectedContentLength = GetExpectedContentLength(regularHeaders);
+            return head;
+        }
+
+        private long? GetExpectedContentLength(List<HttpHeaderField> headers)
+        {
+            string contentLength = null;
+
+            for (int i = 0; i < headers.Count; i++)
             {
-                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "Request body size " + bodyLength + " exceeds maximum allowed size " + _Settings.IO.MaxRequestBodySize + ".");
+                if (!String.Equals(headers[i].Name, WebserverConstants.HeaderContentLength, StringComparison.OrdinalIgnoreCase)) continue;
+                if (contentLength != null && !String.Equals(contentLength, headers[i].Value, StringComparison.Ordinal))
+                {
+                    throw new Http3ProtocolException(Http3ErrorCode.MessageError, "HTTP/3 request contained conflicting content-length values.");
+                }
+
+                contentLength = headers[i].Value;
             }
 
-            NameValueCollection trailerHeaders = ParseTrailers(message.Trailers);
-            Stream body = message.BodyOrNull != null ? (Stream)message.BodyOrNull : Stream.Null;
-            if (body.CanSeek)
+            if (contentLength == null) return null;
+
+            if (!HttpFieldValidator.TryParseContentLength(contentLength, out long parsed))
             {
-                body.Position = 0;
+                throw new Http3ProtocolException(Http3ErrorCode.MessageError, "HTTP/3 Content-Length must be a non-negative integer.");
             }
+
+            return parsed;
+        }
+
+        private Http3Request BuildRequest(Http3RequestHead head, NameValueCollection trailers, Stream body, long bodyLength, bool streaming)
+        {
+            if (head == null) throw new ArgumentNullException(nameof(head));
+            if (body == null) throw new ArgumentNullException(nameof(body));
 
             return new Http3Request(
                 _Settings,
                 new SourceDetails(_SourceIpAddress, _Connection.RemoteEndPoint.Port),
-                new DestinationDetails(_DestinationIpAddress, _Connection.LocalEndPoint.Port, !String.IsNullOrEmpty(authority) ? authority : _Settings.Hostname),
-                ParseMethod(methodRaw),
-                methodRaw,
-                scheme,
-                authority,
-                path,
-                regularHeaders.ToArray(),
-                trailerHeaders,
+                new DestinationDetails(_DestinationIpAddress, _Connection.LocalEndPoint.Port, !String.IsNullOrEmpty(head.Authority) ? head.Authority : _Settings.Hostname),
+                ParseMethod(head.MethodRaw),
+                head.MethodRaw,
+                head.Scheme,
+                head.Authority,
+                head.Path,
+                head.Headers,
+                trailers,
                 body,
-                bodyLength);
+                bodyLength,
+                streaming);
         }
-
 
         private void ValidateRequestHeader(string lowerName, string value, string authority)
         {
@@ -492,12 +606,12 @@ namespace WatsonWebserver.Http3
             }
         }
 
-        private NameValueCollection ParseTrailers(Http3HeadersFrame trailersFrame)
+        private NameValueCollection ParseTrailers(byte[] trailerBlock)
         {
             NameValueCollection trailers = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
-            if (trailersFrame == null) return trailers;
+            if (trailerBlock == null) return trailers;
 
-            List<Http3HeaderField> headers = Http3HeaderCodec.Decode(trailersFrame.HeaderBlock);
+            List<Http3HeaderField> headers = Http3HeaderCodec.Decode(trailerBlock);
             for (int i = 0; i < headers.Count; i++)
             {
                 Http3HeaderField header = headers[i];

@@ -243,7 +243,12 @@
 
                 // When SendChunked = true, http.sys expects us to write raw chunk data
                 // and it will handle the chunked encoding format automatically
-                if (_Response == null)
+                if (_Response == null && !HttpResponseFraming.AllowsContent(_Request.Method, StatusCode))
+                {
+                    // Responses to HEAD and 1xx/204/304 responses end with the header section (RFC 9110 section 6.4.1),
+                    // so chunk framing must not be written.
+                }
+                else if (_Response == null)
                 {
                     if ((chunk == null || chunk.Length < 1) && !isFinal)
                     {
@@ -321,8 +326,12 @@
                     _HeadersSent = true;
                 }
 
-                byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
-                await _OutputStream.WriteAsync(msgBytes, 0, msgBytes.Length, token).ConfigureAwait(false);
+                if (HttpResponseFraming.AllowsContent(_Request.Method, StatusCode))
+                {
+                    byte[] msgBytes = Encoding.UTF8.GetBytes(msg);
+                    await _OutputStream.WriteAsync(msgBytes, 0, msgBytes.Length, token).ConfigureAwait(false);
+                }
+
                 await _OutputStream.FlushAsync(token).ConfigureAwait(false);
 
                 if (isFinal)
@@ -458,6 +467,7 @@
         private void SendHeaders()
         {
             if (_HeadersSet) throw new IOException("Headers already sent.");
+            EnsureValidFields(false);
 
             if (_Response == null)
             {
@@ -477,8 +487,8 @@
             if (ServerSentEvents)
             {
                 _Response.ContentType = "text/event-stream; charset=utf-8";
-                _Response.Headers.Add("Cache-Control", "no-cache");
-                _Response.Headers.Add("Connection", "keep-alive");
+                if (!HasHeader(WebserverConstants.HeaderCacheControl)) _Response.Headers.Add(WebserverConstants.HeaderCacheControl, "no-cache");
+                if (!HasHeader(WebserverConstants.HeaderConnection)) _Response.Headers.Add(WebserverConstants.HeaderConnection, "keep-alive");
             }
 
             if (Headers != null && Headers.Count > 0)
@@ -506,6 +516,7 @@
             {
                 foreach (KeyValuePair<string, string> header in _Settings.Headers.DefaultHeaders)
                 {
+                    if (!HttpFieldValidator.IsValidName(header.Key) || !HttpFieldValidator.IsValidValue(header.Value)) continue;
                     if (!HasHeader(header.Key))
                     {
                         _Response.AddHeader(header.Key, header.Value);
@@ -541,7 +552,8 @@
             if (ChunkedTransfer) throw new IOException("Response is configured to use chunked transfer-encoding.  Use SendChunk() and to finalize the chunk response SendChunk(..., isFinal: true).");
 
             if (ContentLength == 0 && contentLength > 0) ContentLength = contentLength;
-            _DirectRequestBodyPassthrough = IsDirectRequestBodyPassthrough(stream, contentLength);
+            bool contentAllowed = HttpResponseFraming.AllowsContent(_Request.Method, StatusCode);
+            _DirectRequestBodyPassthrough = contentAllowed && IsDirectRequestBodyPassthrough(stream, contentLength);
 
             if (!_HeadersSet) SendHeaders();
 
@@ -555,7 +567,7 @@
                     _HeadersSent = true;
                 }
 
-                if (_Request.Method != HttpMethod.HEAD)
+                if (contentAllowed)
                 {
                     if (stream != null && stream.CanRead && contentLength > 0)
                     {
@@ -630,6 +642,8 @@
 
             if (!_HeadersSet) SendHeaders();
 
+            bool contentAllowed = HttpResponseFraming.AllowsContent(_Request.Method, StatusCode);
+
             try
             {
                 MarkResponseStarted();
@@ -638,7 +652,7 @@
                 {
                     byte[] headers = GetHeaderBytes();
 
-                    if (_Request.Method != HttpMethod.HEAD
+                    if (contentAllowed
                         && (headers.Length + payload.Length) <= SmallResponseFirstWriteLimit)
                     {
                         await WriteSmallResponseAsync(headers, payload, token).ConfigureAwait(false);
@@ -651,7 +665,7 @@
                     }
                 }
 
-                if (_Request.Method != HttpMethod.HEAD && !payloadWrittenWithHeaders)
+                if (contentAllowed && !payloadWrittenWithHeaders)
                 {
                     await _OutputStream.WriteAsync(payload, 0, payload.Length, token).ConfigureAwait(false);
                 }
@@ -712,7 +726,7 @@
             }
 
             bool contentLengthSet = false;
-            if (!ChunkedTransfer && !ServerSentEvents && ContentLength >= 0)
+            if (HttpResponseFraming.ShouldSendContentLength(StatusCode, ChunkedTransfer, ServerSentEvents, ContentLength))
             {
                 WriteHeaderName(writer, WebserverConstants.HeaderContentLength);
                 WriteInt64(writer, ContentLength);
@@ -720,13 +734,17 @@
                 contentLengthSet = true;
             }
 
-            bool transferEncodingSet = false;
-            if (ChunkedTransfer)
+            // An application-supplied Content-Length is forwarded only when Watson did not send its own and the
+            // response may carry one.  Transfer-Encoding is owned by Watson: it is sent only for chunked responses
+            // that may carry content, and a Content-Length is never sent alongside it (RFC 9112 section 6).
+            bool applicationContentLengthAllowed = !contentLengthSet
+                && HttpResponseFraming.AllowsApplicationContentLength(StatusCode, ChunkedTransfer, ServerSentEvents);
+
+            if (ChunkedTransfer && HttpResponseFraming.AllowsTransferEncoding(StatusCode))
             {
                 WriteHeaderName(writer, WebserverConstants.HeaderTransferEncoding);
                 WriteBytes(writer, _ChunkedTransferEncodingBytes);
                 WriteCrlf(writer);
-                transferEncodingSet = true;
             }
 
             WriteBytes(writer, GetCurrentDateHeaderBytes());
@@ -736,8 +754,8 @@
                 string header = Headers.GetKey(i);
                 if (String.IsNullOrEmpty(header)) continue;
                 if (contentTypeSet && String.Equals(header, WebserverConstants.HeaderContentType, StringComparison.InvariantCultureIgnoreCase)) continue;
-                if (contentLengthSet && String.Equals(header, WebserverConstants.HeaderContentLength, StringComparison.InvariantCultureIgnoreCase)) continue;
-                if (transferEncodingSet && String.Equals(header, WebserverConstants.HeaderTransferEncoding, StringComparison.InvariantCultureIgnoreCase)) continue;
+                if (!applicationContentLengthAllowed && String.Equals(header, WebserverConstants.HeaderContentLength, StringComparison.InvariantCultureIgnoreCase)) continue;
+                if (String.Equals(header, WebserverConstants.HeaderTransferEncoding, StringComparison.InvariantCultureIgnoreCase)) continue;
                 if (String.Equals(header, WebserverConstants.HeaderDate, StringComparison.InvariantCultureIgnoreCase)) continue;
 
                 string[] vals = Headers.GetValues(i);
@@ -1127,7 +1145,7 @@
             if (ChunkedTransfer)
             {
                 ProtocolVersion = "HTTP/1.1";
-                if (!hasTransferEncodingHeader)
+                if (!hasTransferEncodingHeader && HttpResponseFraming.AllowsTransferEncoding(StatusCode))
                 {
                     Headers.Add(WebserverConstants.HeaderTransferEncoding, "chunked");
                     hasTransferEncodingHeader = true;
@@ -1163,6 +1181,7 @@
             {
                 foreach (KeyValuePair<string, string> defaultHeader in _Settings.Headers.DefaultHeaders)
                 {
+                    if (!HttpFieldValidator.IsValidName(defaultHeader.Key) || !HttpFieldValidator.IsValidValue(defaultHeader.Value)) continue;
                     if (!HasHeader(defaultHeader.Key))
                     {
                         Headers.Add(defaultHeader.Key, defaultHeader.Value);
@@ -1203,6 +1222,7 @@
             if (ServerSentEvents) return false;
             if (ChunkedTransfer) return false;
             if (ContentLength < 0) return false;
+            if (HttpResponseFraming.StatusForbidsContent(StatusCode)) return false;
             if (Headers != null && Headers.Count > 0) return false;
             if (_Settings.Headers.DefaultHeaders != null && _Settings.Headers.DefaultHeaders.Count > 0) return false;
 
