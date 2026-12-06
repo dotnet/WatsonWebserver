@@ -99,6 +99,11 @@ namespace Test.Shared
                     "Protocol Compliance",
                     SharedProtocolComplianceTests.GetTests()));
 
+                suites.Add(NamedSuite(
+                    "TlsCertificateChain",
+                    "TLS Certificate Chain",
+                    SharedTlsCertificateChainTests.GetTests()));
+
                 suites.AddRange(UrlMatching.UrlMatcherSuites.All);
 
                 suites.Add(ApiRoutesSuite());

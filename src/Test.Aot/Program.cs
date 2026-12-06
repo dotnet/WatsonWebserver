@@ -23,7 +23,8 @@ namespace Test.Aot
     /// Native AOT validation for Watson and Watson.Clients. Starts HTTP/1.1 and HTTP/2 (h2c) servers
     /// configured the way a native AOT application configures them, exercises routing, API routes, typed
     /// bodies, structured errors, timeouts, authentication, health checks, OpenAPI, middleware, chunked
-    /// responses, server-sent events, the Prometheus telemetry endpoint, and WebSockets over loopback, and
+    /// responses, server-sent events, the Prometheus telemetry endpoint, WebSockets, and TLS certificate chain
+    /// delivery over loopback, and
     /// exits 0 when every check passes.
     /// Pass --require-native to fail when not running as a native AOT executable.
     /// </summary>
@@ -80,6 +81,11 @@ namespace Test.Aot
                     await RunUploadCheckAsync("HTTP/2 h2c", http2Port).ConfigureAwait(false);
                     await RunUploadCheckAsync("HTTP/2 h2c streaming request bodies", http2StreamingPort).ConfigureAwait(false);
                     await RunWebSocketCheckAsync(http1Port).ConfigureAwait(false);
+
+                    string tlsHttp1 = await AotTlsChainCheck.RunAsync(GetFreePort(), HttpVersion.Version11).ConfigureAwait(false);
+                    Check("TLS HTTP/1.1 :: SslCertificateChain intermediate is sent and validates", tlsHttp1 == null, tlsHttp1);
+                    string tlsHttp2 = await AotTlsChainCheck.RunAsync(GetFreePort(), HttpVersion.Version20).ConfigureAwait(false);
+                    Check("TLS HTTP/2 :: SslCertificateChain intermediate is sent and validates", tlsHttp2 == null, tlsHttp2);
 
                     Check("Statistics :: Server statistics render", !String.IsNullOrEmpty(http1.Statistics.ToString()), "Statistics rendered empty.");
                 }

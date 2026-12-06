@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.0.1
+
+- **TLS servers send their intermediate certificates.** Watson previously sent only the leaf certificate, so clients that do not already hold the intermediate (curl, OpenSSL, Java, Go, .NET with a custom trust store) rejected certificates from Let's Encrypt and every other CA that issues through an intermediate. Set `Settings.Ssl.SslCertificateChain`, or use a full-chain PFX with `PfxCertificateFile`, and the intermediates are sent on HTTP/1.1, HTTP/2, and HTTP/3; see [TLS certificates and chains](#tls-certificates-and-chains)
+
 ## What's New In v8.0.0
 
 Watson 8.0.0 is a protocol-compliance release. It is a major version because the default response headers changed; see [Upgrading to 8.0.0](CHANGELOG.md#upgrading-to-800).
@@ -540,6 +544,33 @@ static async Task DefaultRoute(HttpContextBase ctx)
 }
 ```
 
+### TLS certificates and chains
+
+A certificate issued by a public CA (Let's Encrypt, ZeroSSL, DigiCert, and others) or a private CA with an intermediate must be sent together with its intermediate certificates, or clients that do not already hold them cannot validate it. Watson sends the leaf followed by `Settings.Ssl.SslCertificateChain`, root omitted, on HTTP/1.1, HTTP/2, and HTTP/3.
+
+From a full-chain PFX, the certificate with the private key is used and the file's other certificates become the chain:
+
+```csharp
+WebserverSettings settings = new WebserverSettings("example.com", 443, true);
+settings.Ssl.PfxCertificateFile = "fullchain.pfx";
+settings.Ssl.PfxCertificatePassword = "password";
+```
+
+From PEM files, such as the `fullchain.pem` and `privkey.pem` an ACME client writes (`X509Certificate2.CreateFromPemFile` uses the first certificate in the file as the leaf):
+
+```csharp
+using System.Security.Cryptography.X509Certificates;
+
+X509Certificate2 leaf = X509Certificate2.CreateFromPemFile("fullchain.pem", "privkey.pem");
+X509Certificate2Collection chain = new X509Certificate2Collection();
+chain.ImportFromPemFile("fullchain.pem");
+
+settings.Ssl.SslCertificate = leaf;
+settings.Ssl.SslCertificateChain = chain;   // the leaf and any root in the file are skipped
+```
+
+Both properties are read on each new connection, so a renewed certificate can be swapped in while the server runs: assign the new `SslCertificate` and `SslCertificateChain`, and new connections use them. If the TLS stack rejects a key loaded from PEM (Windows SChannel does not accept ephemeral keys), export the leaf to PKCS#12 and reload it: `X509CertificateLoader.LoadPkcs12(leaf.Export(X509ContentType.Pfx), null)`. `SslCertificateChain` is not sent on the netstandard2.1 build.
+
 ### Enable HTTP/2 cleartext prior knowledge
 
 ```csharp
@@ -624,6 +655,7 @@ Important areas for consumers:
 - `Ssl`
   - `Enable`
   - `SslCertificate`
+  - `SslCertificateChain` (intermediates sent after the leaf; filled from `PfxCertificateFile` when unset)
   - `PfxCertificateFile`
   - `PfxCertificatePassword`
   - `MutuallyAuthenticate`

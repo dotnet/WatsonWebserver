@@ -57,6 +57,10 @@ If you want to inspect the websocket case names first, refer to:
 
 `ProtocolCompliance` (`src/Test.Shared/SharedProtocolComplianceTests.cs`) covers response framing (chunked, trailers, 204, 304, HEAD), response header validation, default headers, HTTP/2 and HTTP/3 streaming request bodies (`Settings.Protocols.StreamRequestBodies`), HTTP/3 stream and connection errors, and curl interoperability. The HTTP/3 cases need QUIC (Linux with `libmsquic`, or Windows) and return early elsewhere, and the curl cases are skipped when curl is not installed. See [TESTING_HTTP2_HTTP3.md](TESTING_HTTP2_HTTP3.md#protocol-compliance-800).
 
+### TLS certificate chain coverage
+
+`TlsCertificateChain` (`src/Test.Shared/SharedTlsCertificateChainTests.cs`) builds a root, an intermediate, and a leaf in memory (`TestCertificateChain`) and connects with `TlsChainProbeClient`, which trusts only the test root, is given no intermediates, and never downloads certificates. It records the certificates the server sent after its leaf and whether the chain builds from them. The suite covers `Settings.Ssl.SslCertificateChain` over HTTP/1.1, HTTP/2, and HTTP/3 (the HTTP/3 case needs QUIC and returns early elsewhere), the root never being sent, PFX files with and without a password and a root, runtime replacement of the certificate and chain, and an unchanged self-signed setup.
+
 ### Routing and UrlMatcher coverage
 
 Parameter and WebSocket route matching is provided by the `UrlMatcher` package. Two groups of suites in `Test.Shared` cover it, and all three runners execute them:

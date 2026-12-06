@@ -107,7 +107,7 @@ Validation:
 
 ### `Ssl`
 
-Nested `SslSettings` controlling TLS enablement and certificate loading.
+Nested `SslSettings` controlling TLS enablement, the server certificate and its intermediate chain, and certificate loading.
 
 Default:
 
@@ -630,12 +630,35 @@ Default:
 
 ### `SslCertificate`
 
-Directly assigned `X509Certificate2`.
+Directly assigned `X509Certificate2`, with its private key.
 
 Behavior:
 
 - if not explicitly set, Watson attempts to load from `PfxCertificateFile`
 - loading occurs lazily when the property is accessed
+- when loaded from a PFX file, the certificate in the file that has a private key is used, and the file's other non-self-signed certificates fill `SslCertificateChain` unless it is already set
+- read on each new connection, so it can be replaced at runtime; connections already open keep their certificate
+- assigning it clears a `SslCertificateChain` that was loaded from the PFX file (those intermediates belong to the old certificate); a chain the caller assigned is kept
+
+### `SslCertificateChain`
+
+Intermediate CA certificates (`X509Certificate2Collection`) sent after `SslCertificate` during the TLS handshake, ordered from the certificate that issued the leaf toward the root.
+
+Default:
+
+- `null`
+
+Behavior:
+
+- sent on HTTP/1.1, HTTP/2, and HTTP/3, leaf first and root omitted, as nginx and Kestrel do
+- the leaf and any self-signed (root) certificates in the collection are skipped, so a full chain such as an ACME `fullchain.pem` can be assigned as is
+- null or empty: only the leaf is passed to the TLS stack, which adds intermediates only if it finds them in the operating system's certificate stores (usually none on macOS or in a fresh Linux container)
+- filled from `PfxCertificateFile` when unset (see `SslCertificate`)
+- read on each new connection; replace it together with `SslCertificate` to hot-swap a renewed certificate. Changing the contents of the assigned collection also takes effect on the next connection
+- built into an `SslStreamCertificateContext` without network access, so no AIA or OCSP fetch happens during a handshake; the context is cached until the certificate or chain changes
+- not sent on netstandard2.1, whose TLS stack cannot take a chain
+
+Added in 8.0.1.
 
 ### `PfxCertificateFile`
 

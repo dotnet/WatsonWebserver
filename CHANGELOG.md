@@ -2,7 +2,26 @@
 
 ## Current Version
 
-`v8.0.0`
+`v8.0.1`
+
+## v8.0.1
+
+Bug fix release: TLS servers now send their intermediate CA certificates.
+
+### TLS certificate chain
+
+- Fixed: during the TLS handshake Watson sent only the server's leaf certificate. The intermediates that link it to a trusted root were sent only if the operating system happened to find them in its own certificate stores: never on macOS, not in a fresh Linux container, and only sometimes on Windows. Clients that do not already hold the intermediate or fetch it through AIA (curl, OpenSSL, Java, Go, .NET clients with a custom trust store, most API clients) rejected the connection. This affected every certificate issued through an intermediate, including Let's Encrypt, ZeroSSL, Google Trust Services, DigiCert, and private CAs, on the TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) listeners
+- Added `Settings.Ssl.SslCertificateChain` (`X509Certificate2Collection`, default `null`). Its certificates are sent after `SslCertificate`, leaf first and root omitted, the same as nginx with `ssl_certificate fullchain.pem` and Kestrel. The leaf and any self-signed (root) certificates in the collection are skipped, so a full chain from an ACME service can be assigned as is. Watson supplies the chain through `SslStreamCertificateContext`, built without network access (`offline: true`), so no AIA or OCSP fetch happens during a handshake
+- Fixed: `PfxCertificateFile` loaded only the certificate with the private key and discarded the rest of the file, so a correctly built full-chain PFX still served only the leaf. The whole file is now loaded: the certificate with the private key becomes `SslCertificate`, and the file's other non-self-signed certificates fill `SslCertificateChain` unless the caller has already set it
+- `SslCertificate` and `SslCertificateChain` are still read on each new connection, so certificates can be replaced at runtime (for example after an ACME renewal); connections already open keep their certificate. The certificate context is cached and rebuilt only when the certificate, the chain collection, or the chain's contents change. Assigning `SslCertificate` clears a chain that was loaded from the PFX file, because it belongs to the previous certificate; a chain the caller assigned is kept
+- Unchanged when no chain is configured: a self-signed certificate, or a PFX holding only the leaf, is passed to the TLS stack as before
+- On netstandard2.1 the TLS stack offers no way to supply a chain, so `SslCertificateChain` is not sent there; the PFX file is still loaded the same way
+
+### Tests
+
+- Added the `TlsCertificateChain` suite to `Test.Shared` (11 cases, consumed by all three runners). It builds a root, intermediate, and leaf in memory, and connects with a client that trusts only the root, is given no intermediates, and never downloads certificates. It checks that the intermediate is sent and the root is not, that the chain builds over HTTP/1.1, HTTP/2, and HTTP/3 (where QUIC is available), and that PFX files with and without a password and a root supply the chain. It also covers replacing the certificate and chain at runtime, changing the chain collection in place, the PFX chain being cleared or kept on reassignment, and unchanged behavior for a self-signed certificate
+- `Test.Aot` checks chain delivery over TLS for HTTP/1.1 and HTTP/2 under native AOT (51 checks on .NET 8 and .NET 10)
+- `Watson.Clients` 8.0.0 -> 8.0.1 (versioned in lockstep; no client code changes)
 
 ## v8.0.0
 

@@ -209,6 +209,7 @@
         private int _RetainedHttpContextCount = 0;
         private int _RetainedHttpRequestCount = 0;
         private int _RetainedHttpResponseCount = 0;
+        private readonly ServerCertificateProvider _ServerCertificateProvider = new ServerCertificateProvider();
 
         #endregion
 
@@ -525,7 +526,7 @@
         private ValueTask<QuicServerConnectionOptions> BuildQuicConnectionOptionsAsync(QuicConnection connection, SslClientHelloInfo clientHelloInfo, CancellationToken token)
         {
             SslServerAuthenticationOptions authenticationOptions = new SslServerAuthenticationOptions();
-            authenticationOptions.ServerCertificate = Settings.Ssl.SslCertificate;
+            _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
             authenticationOptions.ClientCertificateRequired = Settings.Ssl.MutuallyAuthenticate;
             authenticationOptions.EnabledSslProtocols = SslProtocols.Tls13;
             authenticationOptions.CertificateRevocationCheckMode = X509RevocationMode.NoCheck;
@@ -669,7 +670,7 @@
 
             SslStream sslStream = new SslStream(stream, false);
             SslServerAuthenticationOptions authenticationOptions = new SslServerAuthenticationOptions();
-            authenticationOptions.ServerCertificate = Settings.Ssl.SslCertificate;
+            _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
             authenticationOptions.ClientCertificateRequired = Settings.Ssl.MutuallyAuthenticate;
 #if NET8_0_OR_GREATER
             authenticationOptions.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;

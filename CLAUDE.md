@@ -319,6 +319,13 @@ Important:
 - Default response headers are only the four CORS headers; do not add request-only headers or caching policy to `DefaultHeaders`
 - Every raw HTTP/2 test reader asserts `content-length` equals the DATA total (`Http2SharedTestUtilities.AssertContentLengthMatchesData`); keep new readers doing the same
 
+### TLS certificates
+
+- `ServerCertificateProvider` sets the server certificate on both handshake paths (TCP `BuildClientStreamAsync`, QUIC `BuildQuicConnectionOptionsAsync`). With `Settings.Ssl.SslCertificateChain` non-empty it uses a cached `SslStreamCertificateContext` (`offline: true`); otherwise it sets `ServerCertificate` as before
+- `SslCertificate` and `SslCertificateChain` are read per connection and must stay hot-swappable (Switchboard replaces them on ACME renewal)
+- `PfxCertificateFile` loads the whole PKCS#12 collection; `CertificateChainUtilities.SelectIntermediates` drops the leaf and self-issued certificates
+- `ServerCertificateContext` does not exist on netstandard2.1; keep that target on `ServerCertificate`
+
 ### Streaming request bodies
 
 - `Settings.Protocols.StreamRequestBodies` (off by default) dispatches HTTP/2 and HTTP/3 requests at HEADERS time with a forward-only `Request.Data`
