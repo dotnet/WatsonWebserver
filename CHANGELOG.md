@@ -2,7 +2,16 @@
 
 ## Current Version
 
-`v8.0.2`
+`v8.0.3`
+
+## v8.0.3
+
+Bug fix release: two races in starting and restarting the server.
+
+- Fixed: `Start()` could leave HTTP/3 dead until the server was restarted. It launched the HTTP/3 accept loop before marking the server as listening, and a loop that ran first saw the server as stopped and exited. Clients then connected but hung until they timed out, while HTTP/1.1 and HTTP/2 worked normally. In testing this hit up to a few percent of starts. `StartAsync()` was not affected, nor were servers without HTTP/3, which is off by default
+- Fixed: calling `Stop()` and then `Start()` or `StartAsync()` on the same server could leave it marked as not listening, on every protocol. The stopped run's accept loop cleared the flag as it ended, even if the server had already been restarted. `IsListening` then returned false, `Stop()` threw, and the accept loops could exit
+- Added two cases to the `ProtocolCompliance` suite in `Test.Shared`, covering both races
+- `Watson.Clients` 8.0.2 -> 8.0.3 (versioned in lockstep; no client code changes)
 
 ## v8.0.2
 

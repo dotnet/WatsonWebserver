@@ -189,6 +189,7 @@
         #region Private-Members
 
         private readonly string _Header = "[Webserver] ";
+        private readonly object _ListenerLock = new object();
         private TcpListener _TcpListener = null;
 #if NET8_0_OR_GREATER
         private QuicListener _QuicListener = null;
@@ -265,7 +266,11 @@
             _Token = token;
             _RequestSemaphore = new SemaphoreSlim(Settings.IO.MaxRequests, Settings.IO.MaxRequests);
 
-            _TcpListener = new TcpListener(ResolveBindIpAddress(Settings.Hostname), Settings.Port);
+            lock (_ListenerLock)
+            {
+                _TcpListener = new TcpListener(ResolveBindIpAddress(Settings.Hostname), Settings.Port);
+            }
+
             _TcpListener.Start();
 
 #if NET8_0_OR_GREATER
@@ -273,14 +278,23 @@
             if (Settings.Protocols.EnableHttp3 && IsSupportedQuicPlatform())
             {
                 _QuicListener = BuildQuicListenerAsync(_Token).GetAwaiter().GetResult();
+            }
+#pragma warning restore CA1416
+#endif
+
+            // Set before starting the accept loops, which exit if they see it false.
+            _IsListening = true;
+
+#if NET8_0_OR_GREATER
+#pragma warning disable CA1416 // Platform compatibility — guarded by IsSupportedQuicPlatform()
+            if (_QuicListener != null)
+            {
                 _AcceptQuicConnections = StartQuicAcceptLoop();
             }
 #pragma warning restore CA1416
 #endif
 
-            _IsListening = true;
-
-            _AcceptConnections = Task.Run(() => AcceptConnections(_Token), _Token);
+            _AcceptConnections = StartTcpAcceptLoop();
 
             Events.HandleServerStarted(this, EventArgs.Empty);
         }
@@ -305,7 +319,11 @@
             _Token = token;
             _RequestSemaphore = new SemaphoreSlim(Settings.IO.MaxRequests, Settings.IO.MaxRequests);
 
-            _TcpListener = new TcpListener(ResolveBindIpAddress(Settings.Hostname), Settings.Port);
+            lock (_ListenerLock)
+            {
+                _TcpListener = new TcpListener(ResolveBindIpAddress(Settings.Hostname), Settings.Port);
+            }
+
             _TcpListener.Start();
             _IsListening = true;
 
@@ -460,12 +478,19 @@
 #pragma warning restore CA1416
 #endif
 
-            _AcceptConnections = Task.Run(() => AcceptConnections(_Token), _Token);
+            _AcceptConnections = StartTcpAcceptLoop();
             Events.HandleServerStarted(this, EventArgs.Empty);
             await _AcceptConnections.ConfigureAwait(false);
         }
 
-        private async Task AcceptConnections(CancellationToken token)
+        private Task StartTcpAcceptLoop()
+        {
+            // Captured here because a restart replaces the field while this loop may still be ending.
+            TcpListener listener = _TcpListener;
+            return Task.Run(() => AcceptConnections(listener, _Token), _Token);
+        }
+
+        private async Task AcceptConnections(TcpListener listener, CancellationToken token)
         {
             try
             {
@@ -474,12 +499,12 @@
                 while (_IsListening)
                 {
 #if NET8_0_OR_GREATER
-                    TcpClient tcpClient = await _TcpListener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                    TcpClient tcpClient = await listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
                     ThreadPool.UnsafeQueueUserWorkItem(new ClientConnectionWorkItem(this, tcpClient, token), preferLocal: false);
 #else
-                    using (CancellationTokenRegistration registration = token.Register(static state => ((TcpListener)state).Stop(), _TcpListener))
+                    using (CancellationTokenRegistration registration = token.Register(static state => ((TcpListener)state).Stop(), listener))
                     {
-                        TcpClient tcpClient = await _TcpListener.AcceptTcpClientAsync().ConfigureAwait(false);
+                        TcpClient tcpClient = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
                         ThreadPool.QueueUserWorkItem(state =>
                         {
                             (Webserver server, TcpClient client, CancellationToken ct) = ((Webserver, TcpClient, CancellationToken))state;
@@ -500,7 +525,12 @@
             }
             finally
             {
-                _IsListening = false;
+                lock (_ListenerLock)
+                {
+                    // After Stop() and Start(), the flag belongs to the new listener's loop.
+                    if (ReferenceEquals(_TcpListener, listener)) _IsListening = false;
+                }
+
                 Events.HandleServerStopped(this, EventArgs.Empty);
             }
         }
@@ -577,19 +607,20 @@
         [SupportedOSPlatform("macos")]
         private Task StartQuicAcceptLoop()
         {
-            return Task.Run(() => AcceptQuicConnectionsAsync(_Token), _Token);
+            QuicListener listener = _QuicListener;
+            return Task.Run(() => AcceptQuicConnectionsAsync(listener, _Token), _Token);
         }
 
         [SupportedOSPlatform("windows")]
         [SupportedOSPlatform("linux")]
         [SupportedOSPlatform("macos")]
-        private async Task AcceptQuicConnectionsAsync(CancellationToken token)
+        private async Task AcceptQuicConnectionsAsync(QuicListener listener, CancellationToken token)
         {
             try
             {
-                while (_IsListening && _QuicListener != null)
+                while (_IsListening)
                 {
-                    QuicConnection quicConnection = await _QuicListener.AcceptConnectionAsync(token).ConfigureAwait(false);
+                    QuicConnection quicConnection = await listener.AcceptConnectionAsync(token).ConfigureAwait(false);
                     ThreadPool.UnsafeQueueUserWorkItem(new QuicConnectionWorkItem(this, quicConnection, token), preferLocal: false);
                 }
             }

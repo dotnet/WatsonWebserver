@@ -3,9 +3,9 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>8.0.2</Version>
+		<Version>8.0.3</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>Fixed: Response.Send(long, Stream) leaked the stream for empty, HEAD, 204/304, failed, and client-abandoned responses on HTTP/1.1, and always on HTTP/2 and HTTP/3. Watson now disposes it however the send ends, except the request body stream.</PackageReleaseNotes>
+		<PackageReleaseNotes>Fixed: Start() could leave HTTP/3 unresponsive until the server was restarted. Fixed: Stop() followed by Start() could leave the server marked as not listening, on every protocol.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>

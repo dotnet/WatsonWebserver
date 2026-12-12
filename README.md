@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.0.3
+
+- **Starting and restarting are reliable.** `Start()` could occasionally leave HTTP/3 unresponsive until the server was restarted, and calling `Stop()` then `Start()` could leave the server marked as not listening
+
 ## What's New In v8.0.2
 
 - **Response streams are always disposed.** `Response.Send(long, Stream)` now disposes the stream on every protocol, however the send ends. Previously it leaked for empty responses, failed sends, and client disconnects on HTTP/1.1, and in every case on HTTP/2 and HTTP/3

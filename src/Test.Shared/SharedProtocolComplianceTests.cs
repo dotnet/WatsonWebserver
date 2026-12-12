@@ -5,6 +5,7 @@ namespace Test.Shared
     using System.Collections.Specialized;
     using System.Diagnostics;
     using System.IO;
+    using System.Net.Http;
     using System.Net.Quic;
     using System.Net.Sockets;
     using System.Text;
@@ -79,7 +80,9 @@ namespace Test.Shared
 
             tests.Add(new SharedNamedTestCase("HTTP/3 :: SETTINGS from the server omit MAX_FIELD_SECTION_SIZE", TestHttp3ServerSettingsAsync));
             tests.Add(new SharedNamedTestCase("HTTP/3 :: Chunked response omits content-length", TestHttp3ChunkedAsync));
+            tests.Add(new SharedNamedTestCase("Server :: Restarting immediately after Stop keeps listening", TestImmediateRestartKeepsListeningAsync));
             tests.Add(new SharedNamedTestCase("HTTP/3 :: 204 and HEAD send no DATA", TestHttp3NoContentAndHeadAsync));
+            tests.Add(new SharedNamedTestCase("HTTP/3 :: Start always leaves the accept loop running", TestHttp3StartKeepsAcceptLoopAsync));
             tests.Add(new SharedNamedTestCase("HTTP/3 :: Header value with CR/LF is not sent", TestHttp3InvalidHeaderAsync));
             tests.Add(new SharedNamedTestCase("HTTP/3 :: ReadChunk returns a buffered body", TestHttp3ReadChunkBufferedAsync));
             tests.Add(new SharedNamedTestCase("HTTP/3 :: Content-length mismatch is a stream error", TestHttp3ContentLengthMismatchAsync));
@@ -699,6 +702,64 @@ namespace Test.Shared
             AssertTrue(response.Headers.Get("content-length") == null, "A chunked HTTP/3 response must not declare content-length.");
             AssertEquals(_ChunkedBody, response.BodyString, "Body.");
             AssertEquals("abc", response.Trailers.Get("x-checksum"), "Trailer.");
+        }
+
+        private static async Task TestHttp3StartKeepsAcceptLoopAsync()
+        {
+            if (!Http3RawTestClient.IsAvailable()) return;
+
+            // Start() once raced its own accept loop, which left HTTP/3 dead in a few percent of starts or fewer.  Look at
+            // the loop's task directly, because connecting to enough servers to hit the race takes minutes.
+            System.Reflection.FieldInfo acceptLoop = typeof(WatsonWebserver.Webserver).GetField(
+                "_AcceptQuicConnections",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            AssertTrue(acceptLoop != null, "The accept loop field exists.");
+
+            using (LoopbackServerHost host = new LoopbackServerHost(true, false, true, delegate { }))
+            {
+                // The host is never started; it supplies a free port and a certificate, which is slow to create.
+                for (int i = 0; i < 3000; i++)
+                {
+                    WebserverSettings settings = new WebserverSettings("127.0.0.1", host.Port, true);
+                    settings.Protocols.EnableHttp3 = true;
+                    settings.Ssl.SslCertificate = host.Server.Settings.Ssl.SslCertificate;
+
+                    WatsonWebserver.Webserver server = new WatsonWebserver.Webserver(settings, context => Task.CompletedTask);
+                    server.Start();
+                    await Task.Delay(1).ConfigureAwait(false);
+                    bool running = !((Task)acceptLoop.GetValue(server)).IsCompleted;
+                    server.Stop();
+                    AssertTrue(running, "HTTP/3 accept loop running after start " + i + ".");
+                }
+            }
+        }
+
+        private static async Task TestImmediateRestartKeepsListeningAsync()
+        {
+            using (LoopbackServerHost host = new LoopbackServerHost(false, false, false, delegate { }))
+            {
+                // The accept loop of the stopped run once marked the restarted server as not listening.
+                host.Server.Start();
+                for (int i = 0; i < 2000; i++)
+                {
+                    host.Server.Stop();
+                    host.Server.Start();
+                    await Task.Delay(1).ConfigureAwait(false);
+                    AssertTrue(host.Server.IsListening, "Listening after restart " + i + ".");
+                }
+
+                using (HttpClient client = new HttpClient())
+                {
+                    client.Timeout = TimeSpan.FromSeconds(5);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        using (HttpResponseMessage response = await client.GetAsync(host.BaseAddress).ConfigureAwait(false))
+                        {
+                            AssertEquals("404", ((int)response.StatusCode).ToString(), "Status after restarting.");
+                        }
+                    }
+                }
+            }
         }
 
         private static async Task TestHttp3NoContentAndHeadAsync()
