@@ -104,6 +104,11 @@ namespace Test.Shared
                     "TLS Certificate Chain",
                     SharedTlsCertificateChainTests.GetTests()));
 
+                suites.Add(NamedSuite(
+                    "ResponseStreamDisposal",
+                    "Response Stream Disposal",
+                    SharedResponseStreamDisposalTests.GetTests()));
+
                 suites.AddRange(UrlMatching.UrlMatcherSuites.All);
 
                 suites.Add(ApiRoutesSuite());

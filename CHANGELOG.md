@@ -2,7 +2,18 @@
 
 ## Current Version
 
-`v8.0.1`
+`v8.0.2`
+
+## v8.0.2
+
+Bug fix release: streams passed to `Response.Send(long, Stream)` are always disposed.
+
+- Fixed: `Response.Send(long contentLength, Stream stream)` leaked the stream, along with any file handle or lock released on its disposal. HTTP/1.1 disposed it only after sending a complete, non-empty body: not for a zero content length, a HEAD, 204, or 304 response, a failed read, a rejected send, or a client that disconnected partway through. HTTP/2 and HTTP/3 never disposed it
+- Watson now owns the stream on every protocol and disposes it however the send ends. The exception is the request body stream (`ctx.Request.Data`), which belongs to the connection, so echoing it back leaves the connection usable
+- Upgrading: code that kept using a stream after `Send` returned on HTTP/2 or HTTP/3, or after an empty or failed HTTP/1.1 response, must no longer do so. Disposing the stream yourself after `Send` remains safe
+- Dependency update: `System.Text.Json` 10.0.12 -> 10.0.16, for [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) and [GHSA-mr7c-36pq-2g89](https://github.com/advisories/GHSA-mr7c-36pq-2g89)
+- Added the `ResponseStreamDisposal` suite to `Test.Shared` (27 cases, consumed by all three runners): complete, non-seekable, empty, HEAD, 204, failed-read, abandoned, and rejected responses, and request-body echo with connection reuse, each over HTTP/1.1, HTTP/2, and HTTP/3 (where QUIC is available)
+- `Watson.Clients` 8.0.1 -> 8.0.2 (versioned in lockstep; no client code changes)
 
 ## v8.0.1
 

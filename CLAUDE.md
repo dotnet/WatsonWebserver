@@ -319,6 +319,10 @@ Important:
 - Default response headers are only the four CORS headers; do not add request-only headers or caching policy to `DefaultHeaders`
 - Every raw HTTP/2 test reader asserts `content-length` equals the DATA total (`Http2SharedTestUtilities.AssertContentLengthMatchesData`); keep new readers doing the same
 
+### Response source streams
+
+- `Response.Send(long, Stream)` owns the stream: each protocol's override releases it in a `finally` through `ResponseSourceStream.Release`, which skips the request body stream. Keep new send paths doing the same; the `ResponseStreamDisposal` suite covers every outcome on each protocol
+
 ### TLS certificates
 
 - `ServerCertificateProvider` sets the server certificate on both handshake paths (TCP `BuildClientStreamAsync`, QUIC `BuildQuicConnectionOptionsAsync`). With `Settings.Ssl.SslCertificateChain` non-empty it uses a cached `SslStreamCertificateContext` (`offline: true`); otherwise it sets `ServerCertificate` as before

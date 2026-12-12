@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.0.2
+
+- **Response streams are always disposed.** `Response.Send(long, Stream)` now disposes the stream on every protocol, however the send ends. Previously it leaked for empty responses, failed sends, and client disconnects on HTTP/1.1, and in every case on HTTP/2 and HTTP/3
+
 ## What's New In v8.0.1
 
 - **TLS servers send their intermediate certificates.** Watson previously sent only the leaf certificate, so clients that do not already hold the intermediate (curl, OpenSSL, Java, Go, .NET with a custom trust store) rejected certificates from Let's Encrypt and every other CA that issues through an intermediate. Set `Settings.Ssl.SslCertificateChain`, or use a full-chain PFX with `PfxCertificateFile`, and the intermediates are sent on HTTP/1.1, HTTP/2, and HTTP/3; see [TLS certificates and chains](#tls-certificates-and-chains)

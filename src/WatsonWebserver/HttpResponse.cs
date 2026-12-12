@@ -218,8 +218,15 @@
         /// <inheritdoc />
         public override async Task<bool> Send(long contentLength, Stream stream, CancellationToken token = default)
         {
-            if (ChunkedTransfer) throw new IOException("Response is configured to use chunked transfer-encoding.  Use SendChunk() and to finalize the chunk response SendChunk(..., isFinal: true).");
-            return await SendInternalAsync(contentLength, stream, token).ConfigureAwait(false);
+            try
+            {
+                if (ChunkedTransfer) throw new IOException("Response is configured to use chunked transfer-encoding.  Use SendChunk() and to finalize the chunk response SendChunk(..., isFinal: true).");
+                return await SendInternalAsync(contentLength, stream, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!ReferenceEquals(stream, _OutputStream)) ResponseSourceStream.Release(stream, _Request);
+            }
         }
 
         /// <inheritdoc />

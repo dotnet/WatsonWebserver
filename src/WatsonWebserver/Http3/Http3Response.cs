@@ -144,34 +144,14 @@ namespace WatsonWebserver.Http3
         /// <inheritdoc />
         public override async Task<bool> Send(long contentLength, Stream stream, CancellationToken token = default)
         {
-            if (ChunkedTransfer) throw new IOException("Response is configured to use chunked transfer semantics. Use SendChunk() instead.");
-            if (contentLength < 0) throw new ArgumentOutOfRangeException(nameof(contentLength));
-            if (stream == null) throw new ArgumentNullException(nameof(stream));
-            if (!stream.CanRead) throw new IOException("Cannot read from supplied stream.");
-
-            if (CanStreamPayload(stream, contentLength))
+            try
             {
-                return await SendStreamInternalAsync(contentLength, stream, token).ConfigureAwait(false);
+                return await SendSuppliedStreamAsync(contentLength, stream, token).ConfigureAwait(false);
             }
-
-            byte[] payload = new byte[contentLength];
-            int offset = 0;
-
-            while (offset < payload.Length)
+            finally
             {
-                int bytesRead = await stream.ReadAsync(payload, offset, payload.Length - offset, token).ConfigureAwait(false);
-                if (bytesRead < 1) break;
-                offset += bytesRead;
+                ResponseSourceStream.Release(stream, _Request);
             }
-
-            if (offset != payload.Length)
-            {
-                byte[] truncatedPayload = new byte[offset];
-                if (offset > 0) Buffer.BlockCopy(payload, 0, truncatedPayload, 0, offset);
-                payload = truncatedPayload;
-            }
-
-            return await SendInternalAsync(payload, true, token).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -310,6 +290,38 @@ namespace WatsonWebserver.Http3
             MarkResponseCompleted();
             ResponseSent = true;
             return true;
+        }
+
+        private async Task<bool> SendSuppliedStreamAsync(long contentLength, Stream stream, CancellationToken token)
+        {
+            if (ChunkedTransfer) throw new IOException("Response is configured to use chunked transfer semantics. Use SendChunk() instead.");
+            if (contentLength < 0) throw new ArgumentOutOfRangeException(nameof(contentLength));
+            if (stream == null) throw new ArgumentNullException(nameof(stream));
+            if (!stream.CanRead) throw new IOException("Cannot read from supplied stream.");
+
+            if (CanStreamPayload(stream, contentLength))
+            {
+                return await SendStreamInternalAsync(contentLength, stream, token).ConfigureAwait(false);
+            }
+
+            byte[] payload = new byte[contentLength];
+            int offset = 0;
+
+            while (offset < payload.Length)
+            {
+                int bytesRead = await stream.ReadAsync(payload, offset, payload.Length - offset, token).ConfigureAwait(false);
+                if (bytesRead < 1) break;
+                offset += bytesRead;
+            }
+
+            if (offset != payload.Length)
+            {
+                byte[] truncatedPayload = new byte[offset];
+                if (offset > 0) Buffer.BlockCopy(payload, 0, truncatedPayload, 0, offset);
+                payload = truncatedPayload;
+            }
+
+            return await SendInternalAsync(payload, true, token).ConfigureAwait(false);
         }
 
         private async Task<bool> SendStreamInternalAsync(long contentLength, Stream stream, CancellationToken token)

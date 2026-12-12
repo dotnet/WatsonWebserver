@@ -3,9 +3,9 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>8.0.1</Version>
+		<Version>8.0.2</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>Fixed: TLS handshakes sent only the leaf certificate, never its intermediates, so clients without the intermediate (curl, OpenSSL, Java, Go, .NET with a custom trust store) rejected certificates from Let's Encrypt and other intermediate-issued CAs. New Settings.Ssl.SslCertificateChain is sent with the leaf on HTTP/1.1, HTTP/2, and HTTP/3, and PfxCertificateFile now loads the intermediates in the file. See CHANGELOG.md.</PackageReleaseNotes>
+		<PackageReleaseNotes>Fixed: Response.Send(long, Stream) leaked the stream for empty, HEAD, 204/304, failed, and client-abandoned responses on HTTP/1.1, and always on HTTP/2 and HTTP/3. Watson now disposes it however the send ends, except the request body stream.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>
@@ -66,7 +66,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
-		<PackageReference Include="System.Text.Json" Version="10.0.12" />
+		<PackageReference Include="System.Text.Json" Version="10.0.16" />
 		<PackageReference Include="System.Diagnostics.DiagnosticSource" Version="10.0.12" />
 	</ItemGroup>
 

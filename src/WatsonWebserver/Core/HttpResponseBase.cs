@@ -263,9 +263,12 @@
 
         /// <summary>
         /// Send headers and data to the requestor and terminate.
+        /// Watson takes ownership of the stream and disposes it however the send ends: on success, when there is no content
+        /// to send, when sending or reading fails, and when the client disconnects.  The exception is the request body
+        /// stream (<see cref="HttpRequestBase.Data"/>), which remains owned by the connection.
         /// </summary>
         /// <param name="contentLength">Number of bytes to send.</param>
-        /// <param name="stream">Stream containing the data.</param>
+        /// <param name="stream">Stream containing the data.  Disposed by this method.</param>
         /// <param name="token">Cancellation token useful for canceling the request.</param>
         /// <returns>True if successful.</returns>
         public abstract Task<bool> Send(long contentLength, Stream stream, CancellationToken token = default);
