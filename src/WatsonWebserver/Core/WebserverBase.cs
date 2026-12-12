@@ -1263,17 +1263,15 @@
             ctx.RequestAborted = true;
             ctx.CancelRequestToken();
 
-            if (!ctx.RequestAbortedEventRaised && Events.HasRequestAbortedHandlers)
+            if (Events.HasRequestAbortedHandlers && ctx.TryClaimRequestAbortedEvent())
             {
-                ctx.RequestAbortedEventRaised = true;
                 Events.HandleRequestAborted(this, new RequestEventArgs(ctx));
             }
 
             if (ctx.DisconnectDetected
-                && !ctx.RequestorDisconnectedEventRaised
-                && Events.HasRequestorDisconnectedHandlers)
+                && Events.HasRequestorDisconnectedHandlers
+                && ctx.TryClaimRequestorDisconnectedEvent())
             {
-                ctx.RequestorDisconnectedEventRaised = true;
                 Events.HandleRequestorDisconnected(this, new RequestEventArgs(ctx));
             }
         }

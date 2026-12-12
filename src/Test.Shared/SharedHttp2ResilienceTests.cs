@@ -60,6 +60,7 @@ namespace Test.Shared
             tests.Add(new SharedNamedTestCase("Reset tombstone eviction keeps late DATA harmless", TestResetEvictionAsync));
             tests.Add(new SharedNamedTestCase("Rapid reset retains the 100-handler work bound", TestRapidResetAsync));
             tests.Add(new SharedNamedTestCase("200 multiplexed requests with alternating resets preserve siblings", TestSoakAsync));
+            tests.Add(new SharedNamedTestCase("Reset request finishing during its cancellation keeps the connection open", TestResetDisposalAsync));
             tests.Add(new SharedNamedTestCase("API route ignoring cancellation aborts without exception callbacks", TestApiResetAsync));
             for (int closure = 0; closure < 4; closure++)
             {
@@ -1016,6 +1017,44 @@ namespace Test.Shared
                         }
                         await PingAsync(stream, timeout.Token);
                     }
+                }
+            }
+        }
+
+        private static async Task TestResetDisposalAsync()
+        {
+            TaskCompletionSource<bool> entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string abortedUrl = null;
+            using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            using (LoopbackServerHost host = new LoopbackServerHost(false, true, false, server =>
+            {
+                server.Events.RequestAborted += (sender, args) => abortedUrl = args.Url;
+                server.Routes.PreAuthentication.Static.Add(HttpMethod.GET, "/fast", ctx => ctx.Response.Send("fast"));
+                server.Routes.PreAuthentication.Static.Add(HttpMethod.GET, "/slow", async ctx =>
+                {
+                    // Holds the session inside Cancel() while this request finishes and cleans up, which is the order
+                    // that once made the session read a disposed context and drop the connection.
+                    ctx.Token.Register(() => Thread.Sleep(300));
+                    Task canceled = Task.Delay(Timeout.Infinite, ctx.Token);
+                    entered.TrySetResult(true);
+
+                    // Returning normally matters: a handler that throws raises the abort events itself.
+                    try { await canceled; }
+                    catch (OperationCanceledException) { }
+                });
+            }))
+            using (TcpClient client = new TcpClient())
+            {
+                await host.StartAsync();
+                using (Stream stream = await ConnectAsync(client, host.Port, false, timeout.Token))
+                {
+                    await HandshakeAsync(stream, timeout.Token);
+                    await GetAsync(stream, 1, "/slow", timeout.Token);
+                    await entered.Task.WaitAsync(timeout.Token);
+                    await WriteAsync(stream, 3, 0, 1, new byte[] { 0, 0, 0, 8 }, timeout.Token);
+                    await GetAsync(stream, 3, "/fast", timeout.Token);
+                    await ReadUntilAsync(stream, f => f.Header.StreamIdentifier == 3 && (f.Header.Flags & 1) != 0, timeout.Token);
+                    Check(abortedUrl != null && abortedUrl.EndsWith("/slow", StringComparison.Ordinal), "RequestAborted did not report the reset request.");
                 }
             }
         }

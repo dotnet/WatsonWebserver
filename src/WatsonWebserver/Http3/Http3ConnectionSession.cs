@@ -80,6 +80,12 @@ namespace WatsonWebserver.Http3
             public HttpContextBase Context { get; set; } = null;
 
             public CancellationTokenSource TokenSource { get; set; } = null;
+
+            /// <summary>
+            /// Set, under the session lock, when the session takes the request out of the active set to terminate it.
+            /// Completes when the session has finished with the context, which must not be disposed before then.
+            /// </summary>
+            public TaskCompletionSource<bool> Termination { get; set; } = null;
         }
 
         /// <summary>
@@ -271,6 +277,7 @@ namespace WatsonWebserver.Http3
         {
             Http3Context context = null;
             CancellationTokenSource requestTokenSource = null;
+            ActiveHttp3Request activeRequest = null;
             Http3RequestBodyStream streamingBody = null;
 
             try
@@ -310,7 +317,7 @@ namespace WatsonWebserver.Http3
                 context = new Http3Context(_Settings, request, response, BuildConnectionMetadata, BuildStreamMetadata);
                 requestTokenSource = CancellationTokenSource.CreateLinkedTokenSource(token);
                 context.TokenSource = requestTokenSource;
-                RegisterActiveRequest(stream.Id, context, requestTokenSource);
+                activeRequest = RegisterActiveRequest(stream.Id, context, requestTokenSource);
 
                 Task disconnectMonitor = MonitorHttp3DisconnectAsync(stream, context, requestTokenSource.Token);
                 try
@@ -360,6 +367,7 @@ namespace WatsonWebserver.Http3
             finally
             {
                 RemoveActiveRequest(stream.Id);
+                await WaitForTerminationAsync(activeRequest).ConfigureAwait(false);
 
                 if (context != null)
                 {
@@ -728,7 +736,7 @@ namespace WatsonWebserver.Http3
             }
         }
 
-        private void RegisterActiveRequest(long streamIdentifier, HttpContextBase context, CancellationTokenSource tokenSource)
+        private ActiveHttp3Request RegisterActiveRequest(long streamIdentifier, HttpContextBase context, CancellationTokenSource tokenSource)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (tokenSource == null) throw new ArgumentNullException(nameof(tokenSource));
@@ -741,6 +749,8 @@ namespace WatsonWebserver.Http3
             {
                 _ActiveRequests[streamIdentifier] = activeRequest;
             }
+
+            return activeRequest;
         }
 
         private void RemoveActiveRequest(long streamIdentifier)
@@ -762,6 +772,7 @@ namespace WatsonWebserver.Http3
             {
                 foreach (KeyValuePair<long, ActiveHttp3Request> activeRequest in _ActiveRequests)
                 {
+                    activeRequest.Value.Termination = CreateTerminationSignal();
                     activeRequests.Add(activeRequest.Value);
                 }
 
@@ -778,15 +789,38 @@ namespace WatsonWebserver.Http3
         {
             if (activeRequest == null) return;
 
-            if (activeRequest.Context != null)
+            try
             {
-                _MarkRequestTerminated(activeRequest.Context, requestorDisconnected);
-            }
+                if (activeRequest.Context != null)
+                {
+                    _MarkRequestTerminated(activeRequest.Context, requestorDisconnected);
+                }
 
-            if (activeRequest.TokenSource != null && !activeRequest.TokenSource.IsCancellationRequested)
-            {
-                activeRequest.TokenSource.Cancel();
+                if (activeRequest.TokenSource != null && !activeRequest.TokenSource.IsCancellationRequested)
+                {
+                    activeRequest.TokenSource.Cancel();
+                }
             }
+            finally
+            {
+                activeRequest.Termination?.TrySetResult(true);
+            }
+        }
+
+        private static TaskCompletionSource<bool> CreateTerminationSignal()
+        {
+            return new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private async Task WaitForTerminationAsync(ActiveHttp3Request activeRequest)
+        {
+            if (activeRequest == null) return;
+
+            // Canceling the request wakes its handler while the session is still reading the context to raise events.
+            // Disposing the context at that moment made the session throw, which dropped the whole connection.
+            Task termination;
+            lock (_Lock) termination = activeRequest.Termination?.Task;
+            if (termination != null) await termination.ConfigureAwait(false);
         }
 
         private async Task MonitorHttp3DisconnectAsync(QuicStream stream, HttpContextBase context, CancellationToken token)

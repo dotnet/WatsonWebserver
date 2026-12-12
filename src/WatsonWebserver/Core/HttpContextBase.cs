@@ -205,8 +205,8 @@
         private bool _TimingStarted = false;
         private bool _Disposed = false;
         private bool _DisconnectDetected = false;
-        private bool _RequestAbortedEventRaised = false;
-        private bool _RequestorDisconnectedEventRaised = false;
+        private int _RequestAbortedEventRaised = 0;
+        private int _RequestorDisconnectedEventRaised = 0;
 
         #endregion
 
@@ -300,8 +300,8 @@
             _TimingStarted = false;
             RequestAborted = false;
             _DisconnectDetected = false;
-            _RequestAbortedEventRaised = false;
-            _RequestorDisconnectedEventRaised = false;
+            _RequestAbortedEventRaised = 0;
+            _RequestorDisconnectedEventRaised = 0;
             Response = null;
             Metadata = null;
             _Disposed = false;
@@ -368,28 +368,22 @@
             }
         }
 
-        internal bool RequestAbortedEventRaised
+        /// <summary>
+        /// Claim the right to raise RequestAborted.  The request and its disconnect monitor can both detect a
+        /// termination, so only the first caller gets true.
+        /// </summary>
+        internal bool TryClaimRequestAbortedEvent()
         {
-            get
-            {
-                return _RequestAbortedEventRaised;
-            }
-            set
-            {
-                _RequestAbortedEventRaised = value;
-            }
+            return Interlocked.Exchange(ref _RequestAbortedEventRaised, 1) == 0;
         }
 
-        internal bool RequestorDisconnectedEventRaised
+        /// <summary>
+        /// Claim the right to raise RequestorDisconnected.  The request and its disconnect monitor can both detect a
+        /// termination, so only the first caller gets true.
+        /// </summary>
+        internal bool TryClaimRequestorDisconnectedEvent()
         {
-            get
-            {
-                return _RequestorDisconnectedEventRaised;
-            }
-            set
-            {
-                _RequestorDisconnectedEventRaised = value;
-            }
+            return Interlocked.Exchange(ref _RequestorDisconnectedEventRaised, 1) == 0;
         }
 
         internal void CancelRequestToken()

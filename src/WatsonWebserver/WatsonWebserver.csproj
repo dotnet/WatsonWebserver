@@ -3,9 +3,9 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>8.0.3</Version>
+		<Version>8.0.4</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>Fixed: Start() could leave HTTP/3 unresponsive until the server was restarted. Fixed: Stop() followed by Start() could leave the server marked as not listening, on every protocol.</PackageReleaseNotes>
+		<PackageReleaseNotes>Fixed: a client resetting one HTTP/2 stream could make the server close the whole connection, failing every other request on it.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>

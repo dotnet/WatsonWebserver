@@ -2,7 +2,16 @@
 
 ## Current Version
 
-`v8.0.3`
+`v8.0.4`
+
+## v8.0.4
+
+Bug fix release: a client canceling a request no longer drops its HTTP/2 connection.
+
+- Fixed: when a client reset an HTTP/2 stream, the server could close the whole connection without a GOAWAY, failing every other request on it. The session canceled the request and then read its context to raise `RequestAborted` and `RequestorDisconnected`, but canceling let the request finish and dispose that context first, and the resulting `NullReferenceException` ended the session. A handler that threw on cancellation hit this rarely. One that caught the cancellation and returned normally was much more exposed. A request now waits for the session to finish with its context before disposing it
+- HTTP/3 had the same ordering when a connection was lost, which could skip canceling the connection's remaining requests. It is fixed the same way
+- Fixed: `RequestAborted` and `RequestorDisconnected` could each be raised twice for one request when the request and its disconnect monitor detected the disconnect at the same moment
+- Added a case to the HTTP/2 resilience tests that forces the HTTP/2 order above
 
 ## v8.0.3
 
