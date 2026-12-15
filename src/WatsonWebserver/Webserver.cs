@@ -33,6 +33,7 @@
     using WatsonWebserver.Core.Http1;
     using WatsonWebserver.Core.Http2;
     using WatsonWebserver.Core.Http3;
+    using WatsonWebserver.Core.Settings;
     using WatsonWebserver.Core.WebSockets;
     using System.Text;
     using NetWebSocket = System.Net.WebSockets.WebSocket;
@@ -555,13 +556,55 @@
         [SupportedOSPlatform("macos")]
         private ValueTask<QuicServerConnectionOptions> BuildQuicConnectionOptionsAsync(QuicConnection connection, SslClientHelloInfo clientHelloInfo, CancellationToken token)
         {
-            SslServerAuthenticationOptions authenticationOptions = new SslServerAuthenticationOptions();
+            Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> selector = Settings.Ssl.CertificateSelector;
+            if (selector != null)
+            {
+                return BuildQuicConnectionOptionsWithSelectorAsync(selector, connection, clientHelloInfo, token);
+            }
+
+            SslServerAuthenticationOptions authenticationOptions = BuildQuicAuthenticationOptions();
             _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
+            return new ValueTask<QuicServerConnectionOptions>(BuildQuicConnectionOptions(authenticationOptions));
+        }
+
+        [SupportedOSPlatform("windows")]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private async ValueTask<QuicServerConnectionOptions> BuildQuicConnectionOptionsWithSelectorAsync(
+            Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> selector,
+            QuicConnection connection,
+            SslClientHelloInfo clientHelloInfo,
+            CancellationToken token)
+        {
+            SslServerAuthenticationOptions authenticationOptions = BuildQuicAuthenticationOptions();
+            SslCertificateSelectionContext selectionContext = new SslCertificateSelectionContext(
+                clientHelloInfo,
+                connection != null ? connection.LocalEndPoint : null,
+                connection != null ? connection.RemoteEndPoint : null,
+                true);
+
+            SslStreamCertificateContext selected = await InvokeCertificateSelectorAsync(selector, selectionContext, token).ConfigureAwait(false);
+            if (selected != null) authenticationOptions.ServerCertificateContext = selected;
+            else _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
+
+            return BuildQuicConnectionOptions(authenticationOptions);
+        }
+
+        private SslServerAuthenticationOptions BuildQuicAuthenticationOptions()
+        {
+            SslServerAuthenticationOptions authenticationOptions = new SslServerAuthenticationOptions();
             authenticationOptions.ClientCertificateRequired = Settings.Ssl.MutuallyAuthenticate;
             authenticationOptions.EnabledSslProtocols = SslProtocols.Tls13;
             authenticationOptions.CertificateRevocationCheckMode = X509RevocationMode.NoCheck;
             authenticationOptions.ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http3 };
+            return authenticationOptions;
+        }
 
+        [SupportedOSPlatform("windows")]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private QuicServerConnectionOptions BuildQuicConnectionOptions(SslServerAuthenticationOptions authenticationOptions)
+        {
             QuicServerConnectionOptions connectionOptions = new QuicServerConnectionOptions();
             connectionOptions.ServerAuthenticationOptions = authenticationOptions;
             connectionOptions.MaxInboundBidirectionalStreams = Math.Max(1, Settings.Protocols.MaxConcurrentStreams);
@@ -569,7 +612,34 @@
             connectionOptions.IdleTimeout = TimeSpan.FromMilliseconds(Settings.Protocols.IdleTimeoutMs);
             connectionOptions.DefaultCloseErrorCode = 0;
             connectionOptions.DefaultStreamErrorCode = 0;
-            return new ValueTask<QuicServerConnectionOptions>(connectionOptions);
+            return connectionOptions;
+        }
+
+        private async ValueTask<SslStreamCertificateContext> InvokeCertificateSelectorAsync(
+            Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> selector,
+            SslCertificateSelectionContext selectionContext,
+            CancellationToken token)
+        {
+            int timeoutMs = Settings.Ssl.CertificateSelectorTimeoutMs;
+
+            using (CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                timeout.CancelAfter(timeoutMs);
+
+                try
+                {
+                    ValueTask<SslStreamCertificateContext> pending = selector(selectionContext, timeout.Token);
+                    if (pending.IsCompleted) return pending.Result;
+
+                    // WaitAsync abandons a selector that ignores its token, so the handshake cannot outlive the timeout.
+                    return await pending.AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        "The TLS certificate selector did not finish within " + timeoutMs.ToString() + " ms for server name '" + selectionContext.ServerName + "'.");
+                }
+            }
         }
 #endif
 
@@ -620,7 +690,20 @@
             {
                 while (_IsListening)
                 {
-                    QuicConnection quicConnection = await listener.AcceptConnectionAsync(token).ConfigureAwait(false);
+                    QuicConnection quicConnection = null;
+
+                    try
+                    {
+                        quicConnection = await listener.AcceptConnectionAsync(token).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (IsFailedQuicHandshake(e, token))
+                    {
+                        // One connection's handshake failed (including a certificate selector that threw or
+                        // timed out); keep accepting the others.
+                        Events.HandleExceptionEncountered(this, new ExceptionEventArgs(null, e));
+                        continue;
+                    }
+
                     ThreadPool.UnsafeQueueUserWorkItem(new QuicConnectionWorkItem(this, quicConnection, token), preferLocal: false);
                 }
             }
@@ -631,6 +714,19 @@
                     Events.HandleExceptionEncountered(this, new ExceptionEventArgs(null, e));
                 }
             }
+        }
+
+        [SupportedOSPlatform("windows")]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private bool IsFailedQuicHandshake(Exception e, CancellationToken token)
+        {
+            // The listener reports a connection whose handshake failed from AcceptConnectionAsync. Only the
+            // listener stopping (cancellation, disposal, or an aborted listener) ends the accept loop.
+            if (!_IsListening || token.IsCancellationRequested) return false;
+            if (e is OperationCanceledException || e is ObjectDisposedException) return false;
+            if (e is QuicException quicException && quicException.QuicError == QuicError.OperationAborted) return false;
+            return true;
         }
 
         [SupportedOSPlatform("windows")]
@@ -700,8 +796,37 @@
             }
 
             SslStream sslStream = new SslStream(stream, false);
+
+#if NET8_0_OR_GREATER
+            Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> selector = Settings.Ssl.CertificateSelector;
+            if (selector != null)
+            {
+                IPEndPoint localEndPoint = tcpClient.Client.LocalEndPoint as IPEndPoint;
+                IPEndPoint remoteEndPoint = tcpClient.Client.RemoteEndPoint as IPEndPoint;
+
+                // The callback overload lets the selector see the client hello (SNI) and complete asynchronously.
+                await sslStream.AuthenticateAsServerAsync(
+                    (SslStream unused, SslClientHelloInfo clientHelloInfo, object state, CancellationToken handshakeToken) =>
+                        SelectTcpServerOptionsAsync(selector, clientHelloInfo, localEndPoint, remoteEndPoint, handshakeToken),
+                    null,
+                    token).ConfigureAwait(false);
+            }
+            else
+#endif
+            {
+                SslServerAuthenticationOptions authenticationOptions = BuildTcpAuthenticationOptions();
+                _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
+                await sslStream.AuthenticateAsServerAsync(authenticationOptions, token).ConfigureAwait(false);
+            }
+
+            context.Protocol = sslStream.NegotiatedApplicationProtocol == SslApplicationProtocol.Http2 ? HttpProtocol.Http2 : HttpProtocol.Http1;
+            context.Stream = sslStream;
+            return context;
+        }
+
+        private SslServerAuthenticationOptions BuildTcpAuthenticationOptions()
+        {
             SslServerAuthenticationOptions authenticationOptions = new SslServerAuthenticationOptions();
-            _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
             authenticationOptions.ClientCertificateRequired = Settings.Ssl.MutuallyAuthenticate;
 #if NET8_0_OR_GREATER
             authenticationOptions.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -717,12 +842,27 @@
                 if (Settings.Protocols.EnableHttp1) authenticationOptions.ApplicationProtocols.Add(SslApplicationProtocol.Http11);
             }
 
-            await sslStream.AuthenticateAsServerAsync(authenticationOptions, token).ConfigureAwait(false);
-
-            context.Protocol = sslStream.NegotiatedApplicationProtocol == SslApplicationProtocol.Http2 ? HttpProtocol.Http2 : HttpProtocol.Http1;
-            context.Stream = sslStream;
-            return context;
+            return authenticationOptions;
         }
+
+#if NET8_0_OR_GREATER
+        private async ValueTask<SslServerAuthenticationOptions> SelectTcpServerOptionsAsync(
+            Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> selector,
+            SslClientHelloInfo clientHelloInfo,
+            IPEndPoint localEndPoint,
+            IPEndPoint remoteEndPoint,
+            CancellationToken token)
+        {
+            SslServerAuthenticationOptions authenticationOptions = BuildTcpAuthenticationOptions();
+            SslCertificateSelectionContext selectionContext = new SslCertificateSelectionContext(clientHelloInfo, localEndPoint, remoteEndPoint, false);
+
+            SslStreamCertificateContext selected = await InvokeCertificateSelectorAsync(selector, selectionContext, token).ConfigureAwait(false);
+            if (selected != null) authenticationOptions.ServerCertificateContext = selected;
+            else _ServerCertificateProvider.Apply(authenticationOptions, Settings.Ssl);
+
+            return authenticationOptions;
+        }
+#endif
 
         private static readonly byte[] _ContinueResponseBytes = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
 

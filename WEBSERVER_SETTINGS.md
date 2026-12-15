@@ -660,6 +660,61 @@ Behavior:
 
 Added in 8.0.1.
 
+### `CertificateSelector`
+
+Optional per-handshake certificate selection: `Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>>`. .NET 8 and later only.
+
+Default:
+
+- `null`: every handshake uses `SslCertificate` and `SslCertificateChain`, exactly as before, with no added work or allocation
+
+Behavior:
+
+- called once for each new TLS handshake on the TCP listener (HTTP/1.1 and HTTP/2) and the QUIC listener (HTTP/3), before the server certificate is chosen
+- `SslCertificateSelectionContext` carries `ServerName` (the SNI name as received, empty when the client sent none, which clients do when connecting to an IP literal), `ClientHello`, `LocalEndPoint`, `RemoteEndPoint`, and `IsQuic`
+- return a certificate context to serve it, with the intermediates it carries, for that handshake; return `null` to use `SslCertificate` and `SslCertificateChain`
+- runs only when `Enable` is `true`. `SslCertificate` (or `PfxCertificateFile`) is still required: `Start` throws `WebserverConfigurationException` without it, because it is the certificate served when the selector returns `null`, including to clients that send no server name
+- everything else about the handshake is unchanged: protocol versions, ALPN (`h2`, `http/1.1`, `h3`), and `MutuallyAuthenticate`
+- may complete asynchronously (for example to obtain a certificate during the handshake); the handshake waits. On TCP Watson uses the `SslStream.AuthenticateAsServerAsync(ServerOptionsSelectionCallback, ...)` overload; on QUIC it runs inside `QuicListenerOptions.ConnectionOptionsCallback`
+- the token it receives is canceled when the server stops or `CertificateSelectorTimeoutMs` passes
+- a selector that throws, or does not finish in time, fails that handshake only; the exception (a `TimeoutException` for a timeout) is raised through `Events.ExceptionEncountered` and the listener keeps accepting connections
+- thread safety: called concurrently from many handshakes, so it must be thread-safe. Build each `SslStreamCertificateContext` once per certificate and reuse it
+- read once at the start of each handshake, so it can be assigned or cleared at runtime; connections already open keep their certificate
+
+```csharp
+SslStreamCertificateContext shop = SslStreamCertificateContext.Create(shopLeaf, shopIntermediates, offline: true);
+
+settings.Ssl.SslCertificate = defaultLeaf;          // served when the selector returns null
+settings.Ssl.CertificateSelector = (context, token) =>
+{
+    if (String.Equals(context.ServerName, "shop.example.com", StringComparison.OrdinalIgnoreCase))
+        return new ValueTask<SslStreamCertificateContext>(shop);
+
+    return new ValueTask<SslStreamCertificateContext>((SslStreamCertificateContext)null);
+};
+```
+
+Added in 8.1.0.
+
+### `CertificateSelectorTimeoutMs`
+
+Time in milliseconds `CertificateSelector` may take for one handshake before that handshake fails with a `TimeoutException`. .NET 8 and later only.
+
+Default:
+
+- `30000`
+
+Validation:
+
+- clamped to `100` (`SslSettings.MinCertificateSelectorTimeoutMs`) through `600000` (`SslSettings.MaxCertificateSelectorTimeoutMs`)
+
+Behavior:
+
+- a selector that ignores its token is abandoned at the timeout, so the handshake never waits longer
+- to serve the default certificate after a shorter wait instead of failing, apply your own deadline in the selector and return `null`
+
+Added in 8.1.0.
+
 ### `PfxCertificateFile`
 
 Default:

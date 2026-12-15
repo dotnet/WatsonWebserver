@@ -65,6 +65,10 @@ If you want to inspect the websocket case names first, refer to:
 
 `TlsCertificateChain` (`src/Test.Shared/SharedTlsCertificateChainTests.cs`) builds a root, an intermediate, and a leaf in memory (`TestCertificateChain`) and connects with `TlsChainProbeClient`, which trusts only the test root, is given no intermediates, and never downloads certificates. It records the certificates the server sent after its leaf and whether the chain builds from them. The suite covers `Settings.Ssl.SslCertificateChain` over HTTP/1.1, HTTP/2, and HTTP/3 (the HTTP/3 case needs QUIC and returns early elsewhere), the root never being sent, PFX files with and without a password and a root, runtime replacement of the certificate and chain, and an unchanged self-signed setup.
 
+### TLS certificate selector coverage
+
+`TlsCertificateSelector` (`src/Test.Shared/SharedTlsCertificateSelectorTests.cs`) covers `Settings.Ssl.CertificateSelector`. `TlsChainProbeClient` is created with a loopback port so a request to `https://alpha.test:<port>/` sends `alpha.test` as the server name without DNS. The suite checks selection by server name over HTTP/1.1 and HTTP/2 (and HTTP/3 where QUIC is available), the selection context, the fallback to `SslCertificate` on a null answer, an asynchronous selector, a throwing selector and one past `CertificateSelectorTimeoutMs` failing only their own handshakes, and runtime assignment.
+
 ### Routing and UrlMatcher coverage
 
 Parameter and WebSocket route matching is provided by the `UrlMatcher` package. Two groups of suites in `Test.Shared` cover it, and all three runners execute them:

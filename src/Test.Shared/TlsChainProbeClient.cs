@@ -2,8 +2,10 @@ namespace Test.Shared
 {
     using System;
     using System.Collections.Generic;
+    using System.Net;
     using System.Net.Http;
     using System.Net.Security;
+    using System.Net.Sockets;
     using System.Security.Cryptography.X509Certificates;
     using System.Threading.Tasks;
 
@@ -32,6 +34,18 @@ namespace Test.Shared
         /// <param name="trustedRoot">The only root the verification trusts; null to trust none.</param>
         /// <param name="version">HTTP version to request exactly.</param>
         public TlsChainProbeClient(X509Certificate2 trustedRoot, Version version)
+            : this(trustedRoot, version, 0)
+        {
+        }
+
+        /// <summary>
+        /// Create a probe client that connects every request to a loopback port, whatever host name the URL
+        /// names, so the URL's host is sent as the TLS server name (SNI) without any DNS lookup.
+        /// </summary>
+        /// <param name="trustedRoot">The only root the verification trusts; null to trust none.</param>
+        /// <param name="version">HTTP version to request exactly (HTTP/1.1 or HTTP/2; QUIC ignores the connect override).</param>
+        /// <param name="loopbackPort">Loopback port to connect to; 0 to connect to the URL's host and port.</param>
+        public TlsChainProbeClient(X509Certificate2 trustedRoot, Version version, int loopbackPort)
         {
             if (version == null) throw new ArgumentNullException(nameof(version));
 
@@ -39,6 +53,26 @@ namespace Test.Shared
 
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.SslOptions.RemoteCertificateValidationCallback = OnValidate;
+
+            if (loopbackPort > 0)
+            {
+                handler.ConnectCallback = async (SocketsHttpConnectionContext context, System.Threading.CancellationToken token) =>
+                {
+                    Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    socket.NoDelay = true;
+
+                    try
+                    {
+                        await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback, loopbackPort), token).ConfigureAwait(false);
+                        return new NetworkStream(socket, true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                };
+            }
 
             _Client = new HttpClient(handler);
             _Client.Timeout = TimeSpan.FromSeconds(15);

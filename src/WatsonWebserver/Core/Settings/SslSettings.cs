@@ -1,6 +1,12 @@
 namespace WatsonWebserver.Core.Settings
 {
     using System.IO;
+#if NET8_0_OR_GREATER
+    using System;
+    using System.Net.Security;
+    using System.Threading;
+    using System.Threading.Tasks;
+#endif
     using System.Security.Cryptography.X509Certificates;
 
     /// <summary>
@@ -96,6 +102,70 @@ namespace WatsonWebserver.Core.Settings
         /// Accept invalid certificates including self-signed and those that are unable to be verified.
         /// </summary>
         public bool AcceptInvalidAcertificates { get; set; } = true;
+
+#if NET8_0_OR_GREATER
+        /// <summary>
+        /// Minimum value of <see cref="CertificateSelectorTimeoutMs"/>.
+        /// </summary>
+        public const int MinCertificateSelectorTimeoutMs = 100;
+
+        /// <summary>
+        /// Maximum value of <see cref="CertificateSelectorTimeoutMs"/>.
+        /// </summary>
+        public const int MaxCertificateSelectorTimeoutMs = 600000;
+
+        /// <summary>
+        /// Optional per-handshake certificate selection, for example by the server name the client sent (SNI).
+        /// Default null: every handshake uses <see cref="SslCertificate"/> and <see cref="SslCertificateChain"/>
+        /// exactly as before, with no added work or allocation.
+        /// When set, each new TLS handshake on the TCP listener (HTTP/1.1 and HTTP/2) and on the QUIC listener
+        /// (HTTP/3) calls it once with a <see cref="SslCertificateSelectionContext"/> before the server
+        /// certificate is chosen. Return a certificate context to serve it, with the intermediates it carries,
+        /// for that handshake only; return null to use <see cref="SslCertificate"/> and
+        /// <see cref="SslCertificateChain"/> as if no selector were set. Everything else about the handshake
+        /// (protocol versions, ALPN, client certificate settings) is unchanged.
+        /// The selector may complete asynchronously, for example to obtain a certificate during the handshake;
+        /// the handshake waits for it. The token it receives is canceled when the server stops or when
+        /// <see cref="CertificateSelectorTimeoutMs"/> passes.
+        /// A selector that throws, or does not finish within <see cref="CertificateSelectorTimeoutMs"/>, fails
+        /// that handshake only (the exception is reported through <c>Events.ExceptionEncountered</c>, a timeout
+        /// as <see cref="TimeoutException"/>); the listener keeps accepting connections.
+        /// The selector runs only when <see cref="Enable"/> is true. <see cref="SslCertificate"/> (or
+        /// <see cref="PfxCertificateFile"/>) is still required with a selector, and <c>Start</c> refuses to start
+        /// without it: it is the certificate served when the selector returns null, including to clients that send
+        /// no server name.
+        /// Thread safety: the selector is called concurrently from many handshakes and must be thread-safe.
+        /// Build each <see cref="SslStreamCertificateContext"/> once per certificate and reuse it; building one
+        /// per handshake is expensive. The property is read once at the start of each handshake, so it can be
+        /// assigned or cleared at runtime; handshakes already in progress keep the value they read.
+        /// Available on .NET 8 and later only.
+        /// </summary>
+        public Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>> CertificateSelector { get; set; } = null;
+
+        /// <summary>
+        /// Time in milliseconds <see cref="CertificateSelector"/> may take for one handshake before the handshake
+        /// fails with a <see cref="TimeoutException"/>.
+        /// Default 30000. Clamped to the range 100 (<see cref="MinCertificateSelectorTimeoutMs"/>) to 600000
+        /// (<see cref="MaxCertificateSelectorTimeoutMs"/>). A selector that should fall back to the default
+        /// certificate after a shorter wait should apply its own deadline and return null.
+        /// Available on .NET 8 and later only.
+        /// </summary>
+        public int CertificateSelectorTimeoutMs
+        {
+            get
+            {
+                return _CertificateSelectorTimeoutMs;
+            }
+            set
+            {
+                if (value < MinCertificateSelectorTimeoutMs) value = MinCertificateSelectorTimeoutMs;
+                if (value > MaxCertificateSelectorTimeoutMs) value = MaxCertificateSelectorTimeoutMs;
+                _CertificateSelectorTimeoutMs = value;
+            }
+        }
+
+        private int _CertificateSelectorTimeoutMs = 30000;
+#endif
 
         private readonly object _Lock = new object();
         private X509Certificate2 _SslCertificate = null;

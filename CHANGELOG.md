@@ -2,7 +2,29 @@
 
 ## Current Version
 
-`v8.0.4`
+`v8.1.0`
+
+## v8.1.0
+
+Feature release: choose the server certificate for each TLS handshake, for example by the server name the client sent (SNI).
+
+### Certificate selection per handshake
+
+- Added `Settings.Ssl.CertificateSelector` (`Func<SslCertificateSelectionContext, CancellationToken, ValueTask<SslStreamCertificateContext>>`, default `null`, .NET 8 and later). When set, it is called once for each TLS handshake on the TCP listener (HTTP/1.1 and HTTP/2) and on the QUIC listener (HTTP/3). Returning a certificate context serves it, with its intermediates, for that handshake; returning `null` serves `SslCertificate` and `SslCertificateChain` as before. ALPN, protocol versions, and client certificate settings are built exactly as without a selector
+- `SslCertificate` (or `PfxCertificateFile`) is still required with a selector: it is served when the selector returns `null`, including to clients that send no server name
+- Added `SslCertificateSelectionContext`: `ServerName` (the SNI name, empty when the client sent none), `ClientHello`, `LocalEndPoint`, `RemoteEndPoint`, and `IsQuic`
+- The selector may complete asynchronously, so a certificate can be obtained during the handshake. TCP uses the `SslStream.AuthenticateAsServerAsync(ServerOptionsSelectionCallback, ...)` overload; QUIC calls it from `QuicListenerOptions.ConnectionOptionsCallback`
+- Added `Settings.Ssl.CertificateSelectorTimeoutMs` (default 30000, clamped to 100-600000). A selector that throws or runs past the timeout fails that handshake only; the exception (a `TimeoutException` for a timeout) is raised through `Events.ExceptionEncountered`, and the listener keeps accepting connections. A selector that ignores its token is abandoned at the timeout
+- Unchanged when no selector is set: the handshake path, its options, and its allocations are the same as in 8.0.4
+
+### HTTP/3 listener
+
+- Fixed: an exception from `QuicListener.AcceptConnectionAsync` for one connection whose handshake failed (for example a client offering no common TLS parameters, or now a certificate selector that throws) ended the HTTP/3 accept loop, so the listener could stop accepting HTTP/3 connections until the server was restarted. A failed handshake is now reported through `Events.ExceptionEncountered` and the loop continues; only stopping the server ends it
+
+### Tests
+
+- Added the `TlsCertificateSelector` suite to `Test.Shared` (10 cases, consumed by all three runners): selection by SNI over HTTP/1.1 and HTTP/2 (ALPN still negotiates `h2`), HTTP/3 (where QUIC is available), the context values including an empty server name for an IP connection, a null answer falling back to the configured certificate and chain, an asynchronous selector, a throwing selector and a selector past its timeout failing only their own handshakes, and assigning and clearing the selector at runtime while an open connection keeps its certificate
+- `TlsChainProbeClient` can connect every request to a loopback port, so a test sends any server name without DNS
 
 ## v8.0.4
 

@@ -329,6 +329,7 @@ Important:
 - `SslCertificate` and `SslCertificateChain` are read per connection and must stay hot-swappable (Switchboard replaces them on ACME renewal)
 - `PfxCertificateFile` loads the whole PKCS#12 collection; `CertificateChainUtilities.SelectIntermediates` drops the leaf and self-issued certificates
 - `ServerCertificateContext` does not exist on netstandard2.1; keep that target on `ServerCertificate`
+- `SslSettings.CertificateSelector` (8.1.0, .NET 8+): read once per handshake. Null keeps the exact pre-8.1 path (`BuildTcpAuthenticationOptions` plus `ServerCertificateProvider.Apply`, the options overload of `AuthenticateAsServerAsync`). Set, TCP uses the `ServerOptionsSelectionCallback` overload (`SelectTcpServerOptionsAsync`) and QUIC `BuildQuicConnectionOptionsWithSelectorAsync`; both build the same options and replace only the certificate. `InvokeCertificateSelectorAsync` applies `CertificateSelectorTimeoutMs` with `WaitAsync` and turns the timeout into `TimeoutException`. The QUIC accept loop continues after a failed handshake (`IsFailedQuicHandshake`)
 
 ### Streaming request bodies
 

@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.1.0
+
+- **Choose the certificate per handshake.** `Settings.Ssl.CertificateSelector` is called for each TLS handshake with the server name the client sent (SNI) and may complete asynchronously, so one listener can serve a certificate per host name and even obtain one during the handshake. Returning null keeps `SslCertificate` and `SslCertificateChain`; a selector that throws or exceeds `CertificateSelectorTimeoutMs` fails only that handshake. Works on HTTP/1.1, HTTP/2, and HTTP/3; see [Certificates per host name (SNI)](#certificates-per-host-name-sni)
+
 ## What's New In v8.0.4
 
 - **Canceled requests no longer drop HTTP/2 connections.** When a client reset one stream, the server could close the whole connection, failing every other request on it
@@ -583,6 +587,27 @@ settings.Ssl.SslCertificateChain = chain;   // the leaf and any root in the file
 
 Both properties are read on each new connection, so a renewed certificate can be swapped in while the server runs: assign the new `SslCertificate` and `SslCertificateChain`, and new connections use them. If the TLS stack rejects a key loaded from PEM (Windows SChannel does not accept ephemeral keys), export the leaf to PKCS#12 and reload it: `X509CertificateLoader.LoadPkcs12(leaf.Export(X509ContentType.Pfx), null)`. `SslCertificateChain` is not sent on the netstandard2.1 build.
 
+### Certificates per host name (SNI)
+
+On .NET 8 and later, `Settings.Ssl.CertificateSelector` picks the certificate for each TLS handshake. It receives an `SslCertificateSelectionContext` (`ServerName` from SNI, `ClientHello`, `LocalEndPoint`, `RemoteEndPoint`, `IsQuic`) and returns an `SslStreamCertificateContext`, or null to serve `SslCertificate` and `SslCertificateChain` as usual. ALPN, protocol versions, and client certificate settings are unchanged.
+
+```csharp
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+Dictionary<string, SslStreamCertificateContext> byName = new Dictionary<string, SslStreamCertificateContext>(StringComparer.OrdinalIgnoreCase);
+byName["api.example.com"] = SslStreamCertificateContext.Create(apiLeaf, apiIntermediates, offline: true);
+byName["www.example.com"] = SslStreamCertificateContext.Create(wwwLeaf, wwwIntermediates, offline: true);
+
+settings.Ssl.CertificateSelector = (context, token) =>
+{
+    byName.TryGetValue(context.ServerName, out SslStreamCertificateContext selected);
+    return new ValueTask<SslStreamCertificateContext>(selected);   // null serves SslCertificate
+};
+```
+
+The selector may await (for example to issue a certificate on first use); the handshake waits for it up to `Settings.Ssl.CertificateSelectorTimeoutMs` (default 30000). A selector that throws or times out fails that handshake only and is reported through `Events.ExceptionEncountered`. `SslCertificate` (or `PfxCertificateFile`) is still required with a selector: it is the fallback for a null answer and for clients that send no server name. It runs concurrently for many handshakes, so it must be thread-safe; build each certificate context once and reuse it. With no selector (the default), handshakes behave exactly as before. See [WEBSERVER_SETTINGS.md](WEBSERVER_SETTINGS.md#certificateselector).
+
 ### Enable HTTP/2 cleartext prior knowledge
 
 ```csharp
@@ -668,6 +693,8 @@ Important areas for consumers:
   - `Enable`
   - `SslCertificate`
   - `SslCertificateChain` (intermediates sent after the leaf; filled from `PfxCertificateFile` when unset)
+  - `CertificateSelector` (per-handshake certificate selection by SNI; .NET 8+; default null)
+  - `CertificateSelectorTimeoutMs` (default 30000)
   - `PfxCertificateFile`
   - `PfxCertificatePassword`
   - `MutuallyAuthenticate`

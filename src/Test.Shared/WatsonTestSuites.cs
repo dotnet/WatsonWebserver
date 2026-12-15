@@ -105,6 +105,11 @@ namespace Test.Shared
                     SharedTlsCertificateChainTests.GetTests()));
 
                 suites.Add(NamedSuite(
+                    "TlsCertificateSelector",
+                    "TLS Certificate Selector",
+                    SharedTlsCertificateSelectorTests.GetTests()));
+
+                suites.Add(NamedSuite(
                     "ResponseStreamDisposal",
                     "Response Stream Disposal",
                     SharedResponseStreamDisposalTests.GetTests()));
