@@ -66,6 +66,8 @@ namespace Test.Shared
                 AssertTrue(ContainsEvent(metrics, "active:-1"), "Expected an active-request decrement.");
                 AssertTrue(ContainsEvent(metrics, "routematch:Parameter"), "Expected a parameter route-match counter.");
 
+                // The span ends after the answer is sent.
+                await WaitUntilAsync(delegate { return FindSpanWithRoute(spans, "/users/{id}") != null; }, 5000).ConfigureAwait(false);
                 Activity serverSpan = FindSpanWithRoute(spans, "/users/{id}");
                 AssertTrue(serverSpan != null, "Expected a server span carrying the route template.");
                 AssertTrue(serverSpan.Kind == ActivityKind.Server, "Expected a Server-kind span.");
@@ -274,6 +276,7 @@ namespace Test.Shared
 
                 AssertTrue(ContainsEvent(metrics, "auth:api;Success;Permitted"), "Expected an auth decision metric.");
 
+                await WaitUntilAsync(delegate { return FindSpanWithTag(spans, "http.request.method", "POST") != null; }, 5000).ConfigureAwait(false);
                 Activity span = FindSpanWithTag(spans, "http.request.method", "POST");
                 AssertTrue(span != null, "Expected a server span for the echo route.");
                 AssertTrue(GetTag(span, "http.request.header.content-type") == "application/json", "Expected the normalized request content type on the span.");
