@@ -576,6 +576,90 @@ namespace Test.Shared
             }
         }
 
+        /// <summary>
+        /// Verifies that Stop closes open HTTP/2 or HTTP/3 connections: a client that reuses its connection is not answered.
+        /// </summary>
+        /// <param name="http3">True for HTTP/3, false for HTTP/2.</param>
+        /// <returns>Task.</returns>
+        public static async Task RunStopClosesOpenConnectionsAsync(bool http3)
+        {
+            if (http3 && !Http3RawTestClient.IsAvailable()) return;
+            Version version = http3 ? HttpVersion.Version30 : HttpVersion.Version20;
+            int served = 0;
+
+            using (LoopbackServerHost host = new LoopbackServerHost(true, true, http3, server =>
+            {
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.GET, "/stop/hello", async (HttpContextBase ctx) =>
+                {
+                    Interlocked.Increment(ref served);
+                    await ctx.Response.Send("hello").ConfigureAwait(false);
+                });
+            }))
+            using (HttpClient client = CreateTlsHttpClient(version))
+            {
+                await host.StartAsync().ConfigureAwait(false);
+                Uri uri = new Uri(host.BaseAddress, "/stop/hello");
+                using (HttpResponseMessage first = await client.GetAsync(uri).ConfigureAwait(false))
+                {
+                    if (first.Version != version || await first.Content.ReadAsStringAsync().ConfigureAwait(false) != "hello")
+                        throw new InvalidOperationException("The request before the stop was not answered over " + version + ".");
+                }
+
+                host.Server.Stop();
+                await Task.Delay(200).ConfigureAwait(false);
+
+                try
+                {
+                    using (HttpResponseMessage second = await client.GetAsync(uri).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException("A stopped server answered " + (int)second.StatusCode + " over " + second.Version + ".");
+                    }
+                }
+                catch (HttpRequestException)
+                {
+                }
+                catch (TaskCanceledException)
+                {
+                }
+
+                if (served != 1) throw new InvalidOperationException("Requests served: " + served + ".");
+            }
+        }
+
+        /// <summary>
+        /// Verifies that Stop lets an HTTP/2 request that is being handled finish.
+        /// </summary>
+        /// <returns>Task.</returns>
+        public static async Task RunHttp2StopFinishesActiveRequestAsync()
+        {
+            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using (LoopbackServerHost host = new LoopbackServerHost(true, true, false, server =>
+            {
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.GET, "/stop/slow", async (HttpContextBase ctx) =>
+                {
+                    entered.TrySetResult();
+                    await release.Task.ConfigureAwait(false);
+                    await ctx.Response.Send("done").ConfigureAwait(false);
+                });
+            }))
+            using (HttpClient client = CreateTlsHttpClient(HttpVersion.Version20))
+            {
+                await host.StartAsync().ConfigureAwait(false);
+                Task<HttpResponseMessage> pending = client.GetAsync(new Uri(host.BaseAddress, "/stop/slow"));
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                host.Server.Stop();
+                release.SetResult();
+
+                using (HttpResponseMessage response = await pending.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+                {
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode || body != "done") throw new InvalidOperationException("The request in progress got " + (int)response.StatusCode + " '" + body + "'.");
+                }
+            }
+        }
+
         private static HttpClient CreateTlsHttpClient(Version version)
         {
             if (version == null) throw new ArgumentNullException(nameof(version));

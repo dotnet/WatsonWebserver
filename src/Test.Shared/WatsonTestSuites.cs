@@ -381,6 +381,9 @@ namespace Test.Shared
             cases.Add(Case(suiteId, "HTTP/3 :: Sibling Stream Survival After Abort", ProtocolGapSharedTests.RunHttp3SiblingStreamSurvivalAsync));
             cases.Add(Case(suiteId, "Cross-Protocol :: Auth, Session, And Event Parity", ProtocolGapSharedTests.RunCrossProtocolAuthSessionEventParityAsync));
             cases.Add(Case(suiteId, "Interop :: Mixed-Version Client Interoperability", ProtocolGapSharedTests.RunMixedVersionClientInteroperabilityAsync));
+            cases.Add(Case(suiteId, "HTTP/2 :: Stop Closes Open Connections", () => ProtocolGapSharedTests.RunStopClosesOpenConnectionsAsync(false)));
+            cases.Add(Case(suiteId, "HTTP/3 :: Stop Closes Open Connections", () => ProtocolGapSharedTests.RunStopClosesOpenConnectionsAsync(true)));
+            cases.Add(Case(suiteId, "HTTP/2 :: Stop Finishes Active Request", ProtocolGapSharedTests.RunHttp2StopFinishesActiveRequestAsync));
 
             return new TestSuiteDescriptor(suiteId, "Protocol Gap Coverage", cases);
         }

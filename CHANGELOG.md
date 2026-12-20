@@ -12,8 +12,9 @@ Security fix release for HTTP/1.1: a request could be hidden in the body of anot
 - Fixed: a request whose `Transfer-Encoding` does not end in `chunked` was handled as if it had no body, and its body was read as the next request. It is now answered with 400, as are codings other than `chunked`, `gzip`, `x-gzip`, and `deflate`. Before, any value that contained the text `chunked` counted as `chunked`
 - Chunked bodies are read strictly: 400 for bytes after the data of a chunk, for a chunk size with a sign or with white space before it, for a size line of more than 8 KB, and for lines that do not end in CRLF
 - Request headers: 400 for white space between a header name and the colon, for a carriage return without a line feed, and for a `Content-Length` with a sign
+- Fixed: `Stop()` and `Dispose()` left open keep-alive connections working. A client that reused one, such as a proxy with a connection pool, was still answered by a server that had been stopped, after the application had released what its routes use. Over HTTP/1.1 an idle connection now closes at once, and a request that arrives on it after the stop is not answered, so the client sends it again on a new connection. HTTP/2 and HTTP/3 connections get GOAWAY, refuse new streams, and close when the streams that run are finished. A request that is being handled when `Stop()` is called is still answered
 - Upgrading: a client that sends such requests now gets 400 and the connection is closed. `ReadChunk()` and `Http1ChunkReader.ReadAsync` consume the trailer fields with the final chunk
-- Added 38 cases to the `Http1RequestBodies` suite
+- Added 38 cases to the `Http1RequestBodies` suite for request framing, 4 for stopping, and 3 to `ProtocolGap`
 
 ## v8.1.1
 

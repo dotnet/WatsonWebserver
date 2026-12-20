@@ -751,7 +751,7 @@
                     quicConnection,
                     async (httpContext, cancellationToken) => await ProcessHttpContextAsync(httpContext, _Header, cancellationToken).ConfigureAwait(false),
                     MarkRequestTerminated);
-                await session.RunAsync(token).ConfigureAwait(false);
+                await session.RunAsync(token, StoppingToken()).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -905,6 +905,23 @@
             await stream.FlushAsync(token).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// A token that is canceled when the server stops. An idle keep-alive connection waits on it, so that Stop closes it.
+        /// </summary>
+        private CancellationToken StoppingToken()
+        {
+            try
+            {
+                CancellationTokenSource source = _TokenSource;
+                return source != null ? source.Token : new CancellationToken(true);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Stop disposes it.
+                return new CancellationToken(true);
+            }
+        }
+
         private async Task HandleClientConnectionAsync(TcpClient tcpClient, CancellationToken token)
         {
             if (tcpClient == null) throw new ArgumentNullException(nameof(tcpClient));
@@ -956,7 +973,7 @@
                         sourceEndpoint,
                         destinationEndpoint,
                         Settings.Ssl.Enable);
-                    await session.RunAsync(token).ConfigureAwait(false);
+                    await session.RunAsync(token, StoppingToken()).ConfigureAwait(false);
                     return;
                 }
 
@@ -971,6 +988,7 @@
                 using (CancellationTokenSource connectionReadTimeout = new CancellationTokenSource())
                 {
                     using (CancellationTokenRegistration readTimeoutRegistration = token.Register(static state => ((CancellationTokenSource)state).Cancel(), connectionReadTimeout))
+                    using (CancellationTokenRegistration stopRegistration = StoppingToken().Register(static state => ((CancellationTokenSource)state).Cancel(), connectionReadTimeout))
                     {
                         while (_IsListening && keepAlive && !token.IsCancellationRequested)
                         {
@@ -984,6 +1002,9 @@
                                 Http1HeaderReadResult headerReadResult = await Http1HeaderReader.ReadAsync(clientStream, Settings.IO.MaxIncomingHeadersSize, connectionReadTimeout.Token).ConfigureAwait(false);
                                 connectionReadTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
                                 if (headerReadResult == null || headerReadResult.HeaderBytes == null || headerReadResult.HeaderBytes.Length < 1) break;
+
+                                // A request that arrives after Stop is not answered: the connection closes, and the client sends it again elsewhere.
+                                if (!_IsListening) break;
                                 if (headerReadResult.PrefixBytes != null && headerReadResult.PrefixBytes.Length > 0)
                                 {
                                     if (clientStream is PrefixBufferedStream prefixBufferedStream && prefixBufferedStream.PrefixConsumed)

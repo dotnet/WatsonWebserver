@@ -64,8 +64,9 @@ namespace WatsonWebserver.Http2
         /// Run the HTTP/2 connection session.
         /// </summary>
         /// <param name="token">Cancellation token.</param>
+        /// <param name="stopping">Canceled when the server stops: the client is told with GOAWAY, streams that run are finished, new ones are refused, and the connection closes.</param>
         /// <returns>Task.</returns>
-        public async Task RunAsync(CancellationToken token)
+        public async Task RunAsync(CancellationToken token, CancellationToken stopping = default)
         {
             using (CancellationTokenSource readTimeoutTokenSource = new CancellationTokenSource())
             using (CancellationTokenRegistration readTimeoutRegistration = token.Register(static state => ((CancellationTokenSource)state).Cancel(), readTimeoutTokenSource))
@@ -83,6 +84,7 @@ namespace WatsonWebserver.Http2
                     await writer.WriteSettingsAsync(_Settings.Protocols.Http2, token).ConfigureAwait(false);
                     await writer.WriteSettingsAcknowledgementAsync(token).ConfigureAwait(false);
 
+                    using (CancellationTokenRegistration stopRegistration = stopping.Register(static state => ((Http2ConnectionSession)state).BeginStop(), this))
                     while (_State != Http2ConnectionState.Closed && !token.IsCancellationRequested)
                     {
                         try
@@ -103,7 +105,7 @@ namespace WatsonWebserver.Http2
                 {
                     try
                     {
-                        await SendGoAwayAsync(_Writer, _LastRemoteStreamIdentifier, Http2ErrorCode.NoError, "HTTP/2 idle timeout elapsed.", CancellationToken.None).ConfigureAwait(false);
+                        await SendGoAwayAsync(_Writer, _LastRemoteStreamIdentifier, Http2ErrorCode.NoError, Volatile.Read(ref _Stopping) != 0 ? "Server is stopping." : "HTTP/2 idle timeout elapsed.", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception)
                     {
@@ -196,6 +198,7 @@ namespace WatsonWebserver.Http2
         private Http2ConnectionWriter _Writer = null;
         private TaskCompletionSource<bool> _SendWindowSignal = CreateSendWindowSignal();
         private int _LastRemoteStreamIdentifier = 0;
+        private int _Stopping = 0;
         private int _ConnectionReceiveWindow;
         private int _ConnectionSendWindow;
         private int _PendingConnectionReceiveWindowUpdate = 0;
@@ -585,7 +588,7 @@ namespace WatsonWebserver.Http2
             if (stateMachine == null) throw new ArgumentNullException(nameof(stateMachine));
             if (pendingRequest == null) throw new ArgumentNullException(nameof(pendingRequest));
 
-            if (GetActiveRequestCount() >= _Settings.Protocols.Http2.MaxConcurrentStreams)
+            if (Volatile.Read(ref _Stopping) != 0 || GetActiveRequestCount() >= _Settings.Protocols.Http2.MaxConcurrentStreams)
             {
                 await SendRstStreamAsync(writer, streamIdentifier, Http2ErrorCode.RefusedStream, token).ConfigureAwait(false);
                 return;
@@ -1227,6 +1230,50 @@ namespace WatsonWebserver.Http2
             return true;
         }
 
+        private void BeginStop()
+        {
+            if (Interlocked.Exchange(ref _Stopping, 1) != 0) return;
+            _ = StopAsync();
+        }
+
+        private async Task StopAsync()
+        {
+            Http2ConnectionWriter writer = _Writer;
+            if (writer != null)
+            {
+                try
+                {
+                    // Not SendGoAwayAsync: the connection stays open for the streams that run.
+                    Http2GoAwayFrame goAwayFrame = new Http2GoAwayFrame();
+                    goAwayFrame.LastStreamIdentifier = _LastRemoteStreamIdentifier;
+                    goAwayFrame.ErrorCode = Http2ErrorCode.NoError;
+                    goAwayFrame.AdditionalDebugData = System.Text.Encoding.UTF8.GetBytes("Server is stopping.");
+                    await writer.WriteGoAwayAsync(goAwayFrame, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // The connection is gone already.
+                }
+            }
+
+            CloseWhenStopped();
+        }
+
+        /// <summary>
+        /// After a stop, end the read loop once no stream runs.
+        /// </summary>
+        private void CloseWhenStopped()
+        {
+            if (Volatile.Read(ref _Stopping) == 0 || GetActiveRequestCount() > 0) return;
+            try
+            {
+                _ReadTimeoutTokenSource?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
         private async Task SendGoAwayAsync(Http2ConnectionWriter writer, int lastStreamIdentifier, Http2ErrorCode errorCode, string debugText, CancellationToken token)
         {
             Http2GoAwayFrame goAwayFrame = new Http2GoAwayFrame();
@@ -1800,6 +1847,8 @@ namespace WatsonWebserver.Http2
                     }
                     if (!_Streams.ContainsKey(streamIdentifier)) _WriteGates.Remove(streamIdentifier);
                 }
+
+                CloseWhenStopped();
             }
         }
 

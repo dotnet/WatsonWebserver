@@ -92,11 +92,14 @@ namespace WatsonWebserver.Http3
         /// Run the session.
         /// </summary>
         /// <param name="token">Cancellation token.</param>
+        /// <param name="stopping">Canceled when the server stops: the client is told with GOAWAY, the streams that run are finished, and the connection closes.</param>
         /// <returns>Task.</returns>
-        public async Task RunAsync(CancellationToken token)
+        public async Task RunAsync(CancellationToken token, CancellationToken stopping = default)
         {
             using (CancellationTokenSource acceptTimeoutTokenSource = new CancellationTokenSource())
             using (CancellationTokenRegistration acceptTimeoutRegistration = token.Register(static state => ((CancellationTokenSource)state).Cancel(), acceptTimeoutTokenSource))
+            // When the server stops, the connection shuts down as after its idle timeout: GOAWAY, and the streams that run are finished.
+            using (CancellationTokenRegistration stopRegistration = stopping.Register(static state => ((CancellationTokenSource)state).Cancel(), acceptTimeoutTokenSource))
             try
             {
                 _AcceptTimeoutTokenSource = acceptTimeoutTokenSource;

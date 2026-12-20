@@ -54,6 +54,11 @@ namespace Test.Shared
             tests.Add(Create("HTTP/1.1 chunk reader :: Chunks of every size arrive whole", TestChunkSizesAsync));
             tests.Add(Create("HTTP/1.1 chunk reader :: A large declared length reserves little memory", TestDeclaredLengthAsync));
 
+            tests.Add(Create("HTTP/1.1 :: Stop closes an idle keep-alive connection", () => TestStopAsync(false, false)));
+            tests.Add(Create("HTTP/1.1 :: Dispose closes an idle keep-alive connection", () => TestStopAsync(true, false)));
+            tests.Add(Create("HTTP/1.1 TLS :: Stop closes an idle keep-alive connection", () => TestStopAsync(false, true)));
+            tests.Add(Create("HTTP/1.1 :: A request in progress at Stop is answered, then the connection closes", TestStopInProgressAsync));
+
             const string chunked = "Transfer-Encoding: chunked\r\n";
             const string end = "0\r\n\r\n";
 
@@ -146,6 +151,89 @@ namespace Test.Shared
 
                         AssertEqual("0", next.ToString(), "Requests handled after the refused one");
                     }
+                }
+            }
+        }
+
+        #endregion
+
+        #region Stop
+
+        /// <summary>
+        /// After Stop, a connection that waits for its next request is closed, and nothing that is sent on it is answered.
+        /// </summary>
+        private static async Task TestStopAsync(bool dispose, bool tls)
+        {
+            int served = 0;
+            Action<Webserver> routes = server =>
+            {
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.GET, "/hello", async (HttpContextBase context) =>
+                {
+                    Interlocked.Increment(ref served);
+                    await context.Response.Send("hello", context.Token).ConfigureAwait(false);
+                });
+            };
+
+            using (LoopbackServerHost host = new LoopbackServerHost(tls, false, false, routes, settings => settings.IO.EnableKeepAlive = true))
+            using (TcpClient client = new TcpClient())
+            {
+                await host.StartAsync().ConfigureAwait(false);
+                const string request = "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
+
+                using (Stream stream = await ConnectAsync(client, host.Port, tls).ConfigureAwait(false))
+                {
+                    await SendAsync(stream, request).ConfigureAwait(false);
+                    AssertEqual("hello", (await ReadAnswerAsync(stream).ConfigureAwait(false)).Body, "The answer before the stop");
+
+                    if (dispose) host.Server.Dispose();
+                    else host.Server.Stop();
+
+                    AssertEqual("-1", (await ReadByteAsync(stream).ConfigureAwait(false)).ToString(), "The connection after the stop");
+                    try
+                    {
+                        await SendAsync(stream, request).ConfigureAwait(false);
+                        AssertEqual("-1", (await ReadByteAsync(stream).ConfigureAwait(false)).ToString(), "The answer to a request after the stop");
+                    }
+                    catch (IOException)
+                    {
+                    }
+
+                    AssertEqual("1", served.ToString(), "Requests served");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Stop does not cut short a request that is being handled.
+        /// </summary>
+        private static async Task TestStopInProgressAsync()
+        {
+            TaskCompletionSource entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<Webserver> routes = server =>
+            {
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.GET, "/slow", async (HttpContextBase context) =>
+                {
+                    entered.TrySetResult();
+                    await release.Task.ConfigureAwait(false);
+                    await context.Response.Send("done").ConfigureAwait(false);
+                });
+            };
+
+            using (LoopbackServerHost host = new LoopbackServerHost(false, false, false, routes, settings => settings.IO.EnableKeepAlive = true))
+            using (TcpClient client = new TcpClient())
+            {
+                await host.StartAsync().ConfigureAwait(false);
+
+                using (Stream stream = await ConnectAsync(client, host.Port, false).ConfigureAwait(false))
+                {
+                    await SendAsync(stream, "GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").ConfigureAwait(false);
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    host.Server.Stop();
+                    release.SetResult();
+
+                    AssertEqual("done", (await ReadAnswerAsync(stream).ConfigureAwait(false)).Body, "The answer to the request in progress");
+                    AssertEqual("-1", (await ReadByteAsync(stream).ConfigureAwait(false)).ToString(), "The connection after the answer");
                 }
             }
         }

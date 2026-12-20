@@ -16,6 +16,7 @@ This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/pr
 ## What's New In v8.1.2
 
 - **Security fix: HTTP/1.1 request smuggling.** Trailer fields of a chunked body are read with it, and a `Transfer-Encoding` that does not end in `chunked` is refused with 400. Chunked bodies and the headers that say where a body ends are read strictly. Upgrade when Watson runs behind a proxy
+- **`Stop()` closes open connections.** Keep-alive connections were still answered after `Stop()` or `Dispose()`. Requests that are being handled are finished first
 
 ## What's New In v8.1.1
 
