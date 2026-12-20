@@ -5,7 +5,7 @@
 		<LangVersion>latest</LangVersion>
 		<Version>8.1.2</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>HTTP/1.1 fixes: the connection stays open after a request body is read through Request.Data, pipelined requests no longer stall, and chunked request bodies are copied once.</PackageReleaseNotes>
+		<PackageReleaseNotes>Security fix: HTTP/1.1 request smuggling through trailer fields and through a Transfer-Encoding that does not end in chunked. Upgrade when Watson runs behind a proxy or load balancer. Malformed chunked bodies and headers are now answered with 400.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>
