@@ -529,6 +529,9 @@ Default:
 
 - `false`
 
+When on, the connection stays open for the next request once the request body was read completely, by any accessor. If a handler leaves part of the
+body unread, or starts its response before reading the body, the response says `Connection: close` and the connection is closed.
+
 ### `MaxRequestBodySize`
 
 Maximum request body size in bytes.

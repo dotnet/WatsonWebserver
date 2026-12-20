@@ -85,11 +85,11 @@ namespace WatsonWebserver.Http1
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if ((buffer.Length - offset) < count) throw new ArgumentException("The supplied buffer is too small.");
 
+            // Buffered bytes are returned at once: waiting for more would stall on a request that is already complete.
             int bytesCopied = CopyPrefixBytes(buffer, offset, count);
-            if (bytesCopied == count) return bytesCopied;
+            if (bytesCopied > 0) return bytesCopied;
 
-            int bytesRead = _InnerStream.Read(buffer, offset + bytesCopied, count - bytesCopied);
-            return bytesCopied + bytesRead;
+            return _InnerStream.Read(buffer, offset, count);
         }
 
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -100,10 +100,9 @@ namespace WatsonWebserver.Http1
             if ((buffer.Length - offset) < count) throw new ArgumentException("The supplied buffer is too small.");
 
             int bytesCopied = CopyPrefixBytes(buffer, offset, count);
-            if (bytesCopied == count) return bytesCopied;
+            if (bytesCopied > 0) return bytesCopied;
 
-            int bytesRead = await _InnerStream.ReadAsync(buffer, offset + bytesCopied, count - bytesCopied, cancellationToken).ConfigureAwait(false);
-            return bytesCopied + bytesRead;
+            return await _InnerStream.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
         }
 
         public override long Seek(long offset, SeekOrigin origin)

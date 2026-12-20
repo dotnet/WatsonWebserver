@@ -2,7 +2,17 @@
 
 ## Current Version
 
-`v8.1.0`
+`v8.1.1`
+
+## v8.1.1
+
+Bug fix release for HTTP/1.1 request bodies: connections are reused after uploads, and pipelined requests no longer stall.
+
+- Fixed: with `Settings.IO.EnableKeepAlive` on, the connection was closed after every request whose body the handler read through `Request.Data`, even when it had read all of it. The response said `Connection: close` and the client had to open a new connection for its next request. The connection now stays open once all `Content-Length` bytes have been read from `Request.Data`, as it already did for `ReadBodyAsync()`, `DataAsBytes`, and `DataAsString`. It still closes when part of the body was not read, or when the response started before the body was read
+- Fixed: a pipelined request could stall. When a client sent a request before the answer to the one before it had arrived, and both reached the server in one read, the server waited for more bytes although the second request was already complete
+- A chunked request body is copied once. `ReadChunk()` reads each chunk into one array instead of a new buffer for each read, a growing `MemoryStream`, and a final copy. At most 1 MiB is reserved before data arrives, whatever length the chunk declares
+- Upgrading: as with `ReadBodyAsync()`, the request's token is now canceled when the client disconnects after its body was read through `Request.Data`. Before, the handler ran to the end without noticing
+- Added the `Http1RequestBodies` suite to `Test.Shared` (19 cases, consumed by all three runners)
 
 ## v8.1.0
 

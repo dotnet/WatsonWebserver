@@ -3,9 +3,9 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>8.1.0</Version>
+		<Version>8.1.1</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
-		<PackageReleaseNotes>Added Settings.Ssl.CertificateSelector: choose the server certificate for each TLS handshake by SNI, asynchronously, on HTTP/1.1, HTTP/2, and HTTP/3. Fixed: a failed QUIC handshake no longer stops the HTTP/3 listener.</PackageReleaseNotes>
+		<PackageReleaseNotes>HTTP/1.1 fixes: the connection stays open after a request body is read through Request.Data, pipelined requests no longer stall, and chunked request bodies are copied once.</PackageReleaseNotes>
 
 		<Authors>Joel Christner</Authors>
 		<Company>Joel Christner</Company>

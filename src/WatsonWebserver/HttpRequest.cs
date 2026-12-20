@@ -108,6 +108,7 @@
         private ISerializationHelper _Serializer = null;
         private WebserverSettings _Settings = null;
         private bool _BodyComplete = false;
+        private ContentLengthStream _BoundedBody = null;
         private Http1RequestMetadata _Http1Metadata = null;
 
         #endregion
@@ -286,6 +287,7 @@
             get
             {
                 if (_BodyComplete) return true;
+                if (_BoundedBody != null && _BoundedBody.BytesRemaining <= 0) return true;
                 if (ChunkedTransfer) return false;
                 return ContentLength <= 0;
             }
@@ -373,7 +375,8 @@
 
             if (!ChunkedTransfer && ContentLength >= 0)
             {
-                Data = new ContentLengthStream(stream, ContentLength);
+                _BoundedBody = new ContentLengthStream(stream, ContentLength);
+                Data = _BoundedBody;
             }
             else
             {
@@ -399,6 +402,7 @@
             _Serializer = null;
             _Settings = null;
             _BodyComplete = false;
+            _BoundedBody = null;
             _Http1Metadata = null;
             base.ResetForReuse();
         }

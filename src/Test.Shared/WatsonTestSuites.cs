@@ -91,6 +91,10 @@ namespace Test.Shared
                     "ChunkTerminator",
                     "Chunked Response Terminator",
                     SharedChunkTerminatorTests.GetTests()));
+                suites.Add(NamedSuite(
+                    "Http1RequestBodies",
+                    "HTTP/1.1 Request Bodies",
+                    SharedHttp1RequestBodyTests.GetTests()));
 
                 suites.Add(NamedSuite("Http2Resilience", "HTTP/2 Resilience", SharedHttp2ResilienceTests.GetTests()));
 

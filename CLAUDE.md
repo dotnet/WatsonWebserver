@@ -299,6 +299,8 @@ Important:
 - keep-alive is supported
 - chunked request and response paths exist
 - request parser and response writer hot paths are performance-sensitive
+- `HttpRequest.IsRequestBodyComplete` decides whether the connection can be reused: true once the body was read by any accessor, including all `Content-Length` bytes of `Request.Data` (`ContentLengthStream.BytesRemaining`). A new way of reading the body must keep it true
+- `PrefixBufferedStream` returns the bytes it holds without waiting for more; a pipelined request may be complete already
 
 ### HTTP/2
 

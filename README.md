@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.1.1
+
+- **Connections are reused after uploads.** Reading a request body through `ctx.Request.Data` no longer closes the HTTP/1.1 connection when the whole body was read. Pipelined requests no longer stall, and chunked request bodies are copied once instead of several times
+
 ## What's New In v8.1.0
 
 - **Choose the certificate per handshake.** `Settings.Ssl.CertificateSelector` is called for each TLS handshake with the server name the client sent (SNI) and may complete asynchronously, so one listener can serve a certificate per host name and even obtain one during the handshake. Returning null keeps `SslCertificate` and `SslCertificateChain`; a selector that throws or exceeds `CertificateSelectorTimeoutMs` fails only that handshake. Works on HTTP/1.1, HTTP/2, and HTTP/3; see [Certificates per host name (SNI)](#certificates-per-host-name-sni)

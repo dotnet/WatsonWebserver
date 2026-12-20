@@ -12,6 +12,8 @@ namespace WatsonWebserver.Core.Http1
     /// </summary>
     public static class Http1ChunkReader
     {
+        private const int MaxPreallocatedChunkBytes = 1048576;
+
         /// <summary>
         /// Read the next chunk from a stream.
         /// </summary>
@@ -82,24 +84,24 @@ namespace WatsonWebserver.Core.Http1
 
         private static async Task<byte[]> ReadChunkDataAsync(Stream stream, int chunkLength, int streamBufferSize, CancellationToken token)
         {
-            int bytesRemaining = chunkLength;
+            // Read into one array. It grows as data arrives, so that a large declared length reserves no memory by itself.
+            byte[] data = new byte[Math.Min(chunkLength, MaxPreallocatedChunkBytes)];
+            int filled = 0;
 
-            using (MemoryStream memoryStream = new MemoryStream())
+            while (filled < chunkLength)
             {
-                while (bytesRemaining > 0)
+                if (filled == data.Length)
                 {
-                    int bytesToRead = bytesRemaining > streamBufferSize ? streamBufferSize : bytesRemaining;
-                    byte[] buffer = new byte[bytesToRead];
-                    int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false);
-
-                    if (bytesRead < 1) throw new MalformedHttpRequestException("Unexpected end of stream while reading chunk data.");
-
-                    memoryStream.Write(buffer, 0, bytesRead);
-                    bytesRemaining -= bytesRead;
+                    Array.Resize(ref data, (int)Math.Min(chunkLength, data.Length * 2L));
                 }
 
-                return memoryStream.ToArray();
+                int bytesToRead = Math.Min(streamBufferSize, data.Length - filled);
+                int bytesRead = await stream.ReadAsync(data, filled, bytesToRead, token).ConfigureAwait(false);
+                if (bytesRead < 1) throw new MalformedHttpRequestException("Unexpected end of stream while reading chunk data.");
+                filled += bytesRead;
             }
+
+            return data;
         }
 
         private static async Task ReadTrailingCrlfAsync(Stream stream, CancellationToken token)

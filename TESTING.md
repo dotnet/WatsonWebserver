@@ -61,6 +61,10 @@ If you want to inspect the websocket case names first, refer to:
 
 `ResponseStreamDisposal` (`src/Test.Shared/SharedResponseStreamDisposalTests.cs`) checks that `Response.Send(long, Stream)` disposes the supplied stream for complete, empty, HEAD, 204, failed, abandoned, and rejected responses, and that echoing the request body leaves the connection usable, over HTTP/1.1, HTTP/2, and HTTP/3. The HTTP/3 cases do nothing where QUIC is unavailable (for example macOS without msquic); run them on Linux with `libmsquic` installed.
 
+### HTTP/1.1 request body coverage
+
+`Http1RequestBodies` (`src/Test.Shared/SharedHttp1RequestBodyTests.cs`) covers HTTP/1.1 request bodies on raw sockets: connection reuse after each way of reading a body (with and without TLS), the cases in which the connection must close, pipelined requests, cancellation when the client disconnects, and the chunk reader.
+
 ### TLS certificate chain coverage
 
 `TlsCertificateChain` (`src/Test.Shared/SharedTlsCertificateChainTests.cs`) builds a root, an intermediate, and a leaf in memory (`TestCertificateChain`) and connects with `TlsChainProbeClient`, which trusts only the test root, is given no intermediates, and never downloads certificates. It records the certificates the server sent after its leaf and whether the chain builds from them. The suite covers `Settings.Ssl.SslCertificateChain` over HTTP/1.1, HTTP/2, and HTTP/3 (the HTTP/3 case needs QUIC and returns early elsewhere), the root never being sent, PFX files with and without a password and a root, runtime replacement of the certificate and chain, and an unchanged self-signed setup.
