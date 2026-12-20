@@ -3,6 +3,7 @@ namespace Test.Shared
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Net.Security;
     using System.Net.Sockets;
     using System.Text;
@@ -55,6 +56,9 @@ namespace Test.Shared
 
             const string chunked = "Transfer-Encoding: chunked\r\n";
             const string end = "0\r\n\r\n";
+
+            // A correct chunked body: such a request may be refused for its headers only.
+            const string hello = "5\r\nhello\r\n" + end;
             AddFraming(tests, "Trailers are read with the body", chunked, "5\r\nhello\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n", "200");
             AddFraming(tests, "Chunk extensions and leading zeros are accepted", chunked, "0005 ;a=\"b\"\r\nhello\r\n0;c\r\n\r\n", "200");
             AddFraming(tests, "Transfer-Encoding gzip, chunked is accepted", "Transfer-Encoding: gzip, Chunked\r\n", "5\r\nhello\r\n" + end, "200");
@@ -63,16 +67,23 @@ namespace Test.Shared
             AddFraming(tests, "A trailer name with a space is refused", chunked, "0\r\nGET /x: 1\r\n\r\n", "400");
             AddFraming(tests, "A folded trailer is refused", chunked, "0\r\nX-A: 1\r\n b: 2\r\n\r\n", "400");
             AddFraming(tests, "Trailers of more than 64 KB are refused", chunked, "0\r\nX-A: " + new string('t', 66000) + "\r\n\r\n", "400");
+            AddFraming(tests, "Many trailers of more than 64 KB together are refused", chunked, "0\r\n" + string.Concat(Enumerable.Repeat("X-A: " + new string('t', 995) + "\r\n", 66)) + "\r\n", "400");
+            AddFraming(tests, "A trailer without a name is refused", chunked, "0\r\n: 1\r\n\r\n", "400");
+            AddFraming(tests, "A trailer with a CR alone is refused", chunked, "0\r\nX-A: 1\rX-B: 2\r\n\r\n", "400");
+            AddFraming(tests, "A chunk size line with an LF alone in it is refused", chunked, "5;a\nb\r\nhello\r\n" + end, "400");
+            AddFraming(tests, "A chunk size line with a CR alone is refused", chunked, "5;a\rb\r\nhello\r\n" + end, "400");
             AddFraming(tests, "Bytes after the data of a chunk are refused", chunked, "5\r\nhelloMORE\r\n" + end, "400");
             AddFraming(tests, "A chunk size line of more than 8 KB is refused", chunked, new string('0', 9000) + "5\r\nhello\r\n" + end, "400");
             AddFraming(tests, "A chunk size line that ends in LF alone is refused", chunked, "5;a\nhello\r\n" + end, "400");
             AddFraming(tests, "Chunk data that ends in LF alone is refused", chunked, "5\r\nhello\n" + end, "400");
             foreach (string size in new string[] { "", " 5", "+5", "-5", "0x5", "5 5", "FFFFFFFF", "80000000", "100000005" })
                 AddFraming(tests, "Chunk size '" + size + "' is refused", chunked, size + "\r\nhello\r\n" + end, "400");
-            foreach (string value in new string[] { "gzip", "identity", "xchunked", "chunked, identity", "chunked, chunked", "" })
-                AddFraming(tests, "Transfer-Encoding '" + value + "' is refused", "Transfer-Encoding: " + value + "\r\n", "", "400");
-            AddFraming(tests, "White space before the colon of a header is refused", "Transfer-Encoding : chunked\r\n", "", "400");
-            AddFraming(tests, "A CR alone in a header is refused", "X-A: 1\rTransfer-Encoding: chunked\r\n", "", "400");
+            foreach (string value in new string[] { "gzip", "identity", "xchunked", "identity, chunked", "chunked, identity", "chunked, chunked", "" })
+                AddFraming(tests, "Transfer-Encoding '" + value + "' is refused", "Transfer-Encoding: " + value + "\r\n", hello, "400");
+            AddFraming(tests, "Transfer-Encoding chunked on two lines is refused", chunked + chunked, hello, "400");
+            AddFraming(tests, "A space before the colon of a header is refused", "Transfer-Encoding : chunked\r\n", hello, "400");
+            AddFraming(tests, "A tab before the colon of a header is refused", "Transfer-Encoding\t: chunked\r\n", hello, "400");
+            AddFraming(tests, "A CR alone in a header is refused", "X-A: 1\rTransfer-Encoding: chunked\r\n", hello, "400");
             AddFraming(tests, "Content-Length with a sign is refused", "Content-Length: +5\r\n", "hello", "400");
 
             return tests.ToArray();
