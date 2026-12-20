@@ -2,7 +2,18 @@
 
 ## Current Version
 
-`v8.1.1`
+`v8.1.2`
+
+## v8.1.2
+
+Security fix release for HTTP/1.1: a request could be hidden in the body of another one (request smuggling) behind a proxy that reads the message differently. Upgrade when Watson runs behind a proxy or load balancer.
+
+- Fixed: trailer fields after a chunked body stayed on the connection, where the rest of them was read as the next request. They are now read with the body, checked, and discarded (at most 64 KB)
+- Fixed: a request whose `Transfer-Encoding` does not end in `chunked` was handled as if it had no body, and its body was read as the next request. It is now answered with 400, as are codings other than `chunked`, `gzip`, `x-gzip`, and `deflate`. Before, any value that contained the text `chunked` counted as `chunked`
+- Chunked bodies are read strictly: 400 for bytes after the data of a chunk, for a chunk size with a sign or with white space before it, for a size line of more than 8 KB, and for lines that do not end in CRLF
+- Request headers: 400 for white space between a header name and the colon, for a carriage return without a line feed, and for a `Content-Length` with a sign
+- Upgrading: a client that sends such requests now gets 400 and the connection is closed. `ReadChunk()` and `Http1ChunkReader.ReadAsync` consume the trailer fields with the final chunk
+- Added 30 cases to the `Http1RequestBodies` suite
 
 ## v8.1.1
 

@@ -41,6 +41,7 @@ namespace WatsonWebserver.Core.Http1
             int lineNumber = 0;
             bool hostSeen = false;
             string contentLengthValue = null;
+            bool transferEncodingSeen = false;
 
             while (TryReadLine(data, ref position, out int lineOffset, out int lineLength))
             {
@@ -56,7 +57,7 @@ namespace WatsonWebserver.Core.Http1
                 }
                 else
                 {
-                    ParseHeaderLine(settings, requestHeaderBytes, lineOffset, line, metadata, headerSlices, ref hostSeen, ref contentLengthValue);
+                    ParseHeaderLine(settings, requestHeaderBytes, lineOffset, line, metadata, headerSlices, ref hostSeen, ref contentLengthValue, ref transferEncodingSeen);
                     if (settings.IO.MaxHeaderCount > 0 && headerSlices.Count > settings.IO.MaxHeaderCount)
                     {
                         throw new IOException("Header count " + headerSlices.Count + " exceeds maximum allowed count " + settings.IO.MaxHeaderCount + ".");
@@ -66,7 +67,7 @@ namespace WatsonWebserver.Core.Http1
                 lineNumber++;
             }
 
-            ValidateParsedHeaders(metadata, hostSeen, contentLengthValue != null);
+            ValidateParsedHeaders(metadata, hostSeen, contentLengthValue != null, transferEncodingSeen);
             metadata.InitializeParsedHeaders(requestHeaderBytes, headerSlices.ToArray());
             return metadata;
         }
@@ -113,7 +114,8 @@ namespace WatsonWebserver.Core.Http1
             Http1RequestMetadata metadata,
             List<Http1RequestMetadata.HeaderSlice> headerSlices,
             ref bool hostSeen,
-            ref string contentLengthValue)
+            ref string contentLengthValue,
+            ref bool transferEncodingSeen)
         {
             if (IsWhitespace(headerLine[0]))
             {
@@ -124,6 +126,11 @@ namespace WatsonWebserver.Core.Http1
             if (separatorIndex < 0)
             {
                 throw new MalformedHttpRequestException("Header line '" + Encoding.ASCII.GetString(headerLine) + "' does not contain a valid name/value separator.");
+            }
+
+            if (separatorIndex > 0 && IsWhitespace(headerLine[separatorIndex - 1]))
+            {
+                throw new MalformedHttpRequestException("White space between a header name and the colon is not allowed.");
             }
 
             ReadOnlySpan<byte> nameSpan = TrimSpacesAndNulls(headerLine.Slice(0, separatorIndex));
@@ -170,6 +177,11 @@ namespace WatsonWebserver.Core.Http1
                 string value = DecodeAscii(valueSpan);
                 long parsedContentLength = 0;
 
+                foreach (byte digit in valueSpan)
+                {
+                    if (digit < (byte)'0' || digit > (byte)'9') throw new MalformedHttpRequestException("Content-Length header value is invalid.");
+                }
+
                 try
                 {
                     parsedContentLength = Convert.ToInt64(value, CultureInfo.InvariantCulture);
@@ -204,9 +216,8 @@ namespace WatsonWebserver.Core.Http1
             }
             else if (ByteSpanEqualsIgnoreCase(nameSpan, "transfer-encoding"))
             {
-                if (ContainsTokenIgnoreCase(valueSpan, "chunked")) metadata.ChunkedTransfer = true;
-                if (ContainsTokenIgnoreCase(valueSpan, "gzip")) metadata.Gzip = true;
-                if (ContainsTokenIgnoreCase(valueSpan, "deflate")) metadata.Deflate = true;
+                transferEncodingSeen = true;
+                ParseTransferEncoding(DecodeAscii(valueSpan), metadata);
             }
             else if (ByteSpanEqualsIgnoreCase(nameSpan, "expect"))
             {
@@ -214,7 +225,24 @@ namespace WatsonWebserver.Core.Http1
             }
         }
 
-        private static void ValidateParsedHeaders(Http1RequestMetadata metadata, bool hostSeen, bool contentLengthSeen)
+        private static void ParseTransferEncoding(string value, Http1RequestMetadata metadata)
+        {
+            foreach (string element in value.Split(','))
+            {
+                string coding = element.Trim(' ', '\t');
+                if (coding.Length < 1) continue;
+
+                // Also true for a second header line: they are one list.
+                if (metadata.ChunkedTransfer) throw new MalformedHttpRequestException("No transfer coding may follow chunked.");
+
+                if (String.Equals(coding, "chunked", StringComparison.OrdinalIgnoreCase)) metadata.ChunkedTransfer = true;
+                else if (String.Equals(coding, "gzip", StringComparison.OrdinalIgnoreCase) || String.Equals(coding, "x-gzip", StringComparison.OrdinalIgnoreCase)) metadata.Gzip = true;
+                else if (String.Equals(coding, "deflate", StringComparison.OrdinalIgnoreCase)) metadata.Deflate = true;
+                else throw new MalformedHttpRequestException("Transfer coding '" + coding + "' is not supported.");
+            }
+        }
+
+        private static void ValidateParsedHeaders(Http1RequestMetadata metadata, bool hostSeen, bool contentLengthSeen, bool transferEncodingSeen)
         {
             if (metadata == null) throw new ArgumentNullException(nameof(metadata));
 
@@ -222,6 +250,12 @@ namespace WatsonWebserver.Core.Http1
                 && !hostSeen)
             {
                 throw new MalformedHttpRequestException("HTTP/1.1 requests must include exactly one Host header.");
+            }
+
+            if (transferEncodingSeen && !metadata.ChunkedTransfer)
+            {
+                // Where such a body ends is unknown, and it would be read as the next request.
+                throw new MalformedHttpRequestException("Transfer-Encoding must end in chunked.");
             }
 
             if (metadata.ChunkedTransfer && contentLengthSeen)
@@ -248,7 +282,12 @@ namespace WatsonWebserver.Core.Http1
             lineOffset = startIndex;
             lineLength = index - startIndex;
 
-            if (index < data.Length && data[index] == (byte)'\r') index++;
+            if (index < data.Length && data[index] == (byte)'\r')
+            {
+                index++;
+                if (index < data.Length && data[index] != (byte)'\n') throw new MalformedHttpRequestException("A carriage return in the request header is not followed by a line feed.");
+            }
+
             if (index < data.Length && data[index] == (byte)'\n') index++;
 
             startIndex = index;

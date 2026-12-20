@@ -53,8 +53,93 @@ namespace Test.Shared
             tests.Add(Create("HTTP/1.1 chunk reader :: Chunks of every size arrive whole", TestChunkSizesAsync));
             tests.Add(Create("HTTP/1.1 chunk reader :: A large declared length reserves little memory", TestDeclaredLengthAsync));
 
+            const string chunked = "Transfer-Encoding: chunked\r\n";
+            const string end = "0\r\n\r\n";
+            AddFraming(tests, "Trailers are read with the body", chunked, "5\r\nhello\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n", "200");
+            AddFraming(tests, "Chunk extensions and leading zeros are accepted", chunked, "0005 ;a=\"b\"\r\nhello\r\n0;c\r\n\r\n", "200");
+            AddFraming(tests, "Transfer-Encoding gzip, chunked is accepted", "Transfer-Encoding: gzip, Chunked\r\n", "5\r\nhello\r\n" + end, "200");
+            AddFraming(tests, "Transfer-Encoding over two lines is one list", "Transfer-Encoding: gzip\r\n" + chunked, "5\r\nhello\r\n" + end, "200");
+            AddFraming(tests, "A request hidden in the trailers is refused", chunked, "5\r\nhello\r\n0\r\nX-A: 1\r\n", "400");
+            AddFraming(tests, "A trailer name with a space is refused", chunked, "0\r\nGET /x: 1\r\n\r\n", "400");
+            AddFraming(tests, "A folded trailer is refused", chunked, "0\r\nX-A: 1\r\n b: 2\r\n\r\n", "400");
+            AddFraming(tests, "Trailers of more than 64 KB are refused", chunked, "0\r\nX-A: " + new string('t', 66000) + "\r\n\r\n", "400");
+            AddFraming(tests, "Bytes after the data of a chunk are refused", chunked, "5\r\nhelloMORE\r\n" + end, "400");
+            AddFraming(tests, "A chunk size line of more than 8 KB is refused", chunked, new string('0', 9000) + "5\r\nhello\r\n" + end, "400");
+            AddFraming(tests, "A chunk size line that ends in LF alone is refused", chunked, "5;a\nhello\r\n" + end, "400");
+            AddFraming(tests, "Chunk data that ends in LF alone is refused", chunked, "5\r\nhello\n" + end, "400");
+            foreach (string size in new string[] { "", " 5", "+5", "-5", "0x5", "5 5", "FFFFFFFF", "80000000", "100000005" })
+                AddFraming(tests, "Chunk size '" + size + "' is refused", chunked, size + "\r\nhello\r\n" + end, "400");
+            foreach (string value in new string[] { "gzip", "identity", "xchunked", "chunked, identity", "chunked, chunked", "" })
+                AddFraming(tests, "Transfer-Encoding '" + value + "' is refused", "Transfer-Encoding: " + value + "\r\n", "", "400");
+            AddFraming(tests, "White space before the colon of a header is refused", "Transfer-Encoding : chunked\r\n", "", "400");
+            AddFraming(tests, "A CR alone in a header is refused", "X-A: 1\rTransfer-Encoding: chunked\r\n", "", "400");
+            AddFraming(tests, "Content-Length with a sign is refused", "Content-Length: +5\r\n", "hello", "400");
+
             return tests.ToArray();
         }
+
+        #region Framing
+
+        private static void AddFraming(List<SharedNamedTestCase> tests, string name, string headers, string body, string status)
+        {
+            tests.Add(Create("HTTP/1.1 framing :: " + name, () => TestFramingAsync(headers, body, status)));
+        }
+
+        /// <summary>
+        /// Send a request with another one right after it.  The second is answered only when the first is accepted.
+        /// </summary>
+        private static async Task TestFramingAsync(string headers, string body, string status)
+        {
+            int next = 0;
+            Action<Webserver> routes = server =>
+            {
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.POST, "/first", async (HttpContextBase context) =>
+                {
+                    byte[] data = await context.Request.ReadBodyAsync(context.Token).ConfigureAwait(false);
+                    await context.Response.Send(Encoding.UTF8.GetString(data), context.Token).ConfigureAwait(false);
+                });
+                server.Routes.PostAuthentication.Static.Add(CoreHttpMethod.GET, "/next", async (HttpContextBase context) =>
+                {
+                    Interlocked.Increment(ref next);
+                    await context.Response.Send("next", context.Token).ConfigureAwait(false);
+                });
+            };
+
+            using (LoopbackServerHost host = new LoopbackServerHost(false, false, false, routes, settings => settings.IO.EnableKeepAlive = true))
+            using (TcpClient client = new TcpClient())
+            {
+                await host.StartAsync().ConfigureAwait(false);
+
+                using (Stream stream = await ConnectAsync(client, host.Port, false).ConfigureAwait(false))
+                {
+                    await SendAsync(stream, "POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n" + headers + "\r\n" + body
+                        + "GET /next HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").ConfigureAwait(false);
+                    RawAnswer answer = await ReadAnswerAsync(stream).ConfigureAwait(false);
+                    AssertContains("http/1.1 " + status, answer.Head.ToLowerInvariant(), "The answer");
+
+                    if (status == "200")
+                    {
+                        AssertEqual("hello", answer.Body, "The body");
+                        AssertEqual("next", (await ReadAnswerAsync(stream).ConfigureAwait(false)).Body, "The next request");
+                    }
+                    else
+                    {
+                        // Unread bytes can turn the close into a reset.
+                        try
+                        {
+                            AssertEqual("-1", (await ReadByteAsync(stream).ConfigureAwait(false)).ToString(), "The byte after the answer");
+                        }
+                        catch (IOException)
+                        {
+                        }
+
+                        AssertEqual("0", next.ToString(), "Requests handled after the refused one");
+                    }
+                }
+            }
+        }
+
+        #endregion
 
         #region Connection-Reuse
 

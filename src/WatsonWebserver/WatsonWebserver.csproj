@@ -3,7 +3,7 @@
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
-		<Version>8.1.1</Version>
+		<Version>8.1.2</Version>
 		<Description>Simple, fast, async C# web server for handling REST requests with a unified HTTP/1.1, HTTP/2, and HTTP/3 architecture targeting .NET Standard 2.1, .NET 8, and .NET 10.</Description>
 		<PackageReleaseNotes>HTTP/1.1 fixes: the connection stays open after a request body is read through Request.Data, pipelined requests no longer stall, and chunked request bodies are copied once.</PackageReleaseNotes>
 

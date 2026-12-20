@@ -13,6 +13,10 @@ Watson is a simple, fast, async C# web server for building REST APIs and HTTP se
 
 This project is part of the [.NET Foundation](http://www.dotnetfoundation.org/projects).
 
+## What's New In v8.1.2
+
+- **Security fix: HTTP/1.1 request smuggling.** Trailer fields of a chunked body are read with it, and a `Transfer-Encoding` that does not end in `chunked` is refused with 400. Chunked bodies and the headers that say where a body ends are read strictly. Upgrade when Watson runs behind a proxy
+
 ## What's New In v8.1.1
 
 - **Connections are reused after uploads.** Reading a request body through `ctx.Request.Data` no longer closes the HTTP/1.1 connection when the whole body was read. Pipelined requests no longer stall, and chunked request bodies are copied once instead of several times
